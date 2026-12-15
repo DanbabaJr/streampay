@@ -32,6 +32,7 @@ import BatchStreamForm from "@/components/BatchStreamForm";
 import StreamList from "@/components/StreamList";
 import TaxLotExport from "@/components/TaxLotExport";
 import WalletButton from "@/components/WalletButton";
+import LandingPage from "@/components/landing/LandingPage";
 import { useToast } from "@/components/toast";
 
 export default function Home() {
@@ -243,51 +244,7 @@ export default function Home() {
   }
 
   if (!address) {
-    return (
-      <main className="wrap">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap" }}>
-          <div>
-            <div className="kicker mono">{t("home.kicker")}</div>
-            <h1>{t("home.title")}</h1>
-          </div>
-          <div style={{ display: "flex", gap: "16px", alignItems: "center" }}>
-            <Link href="/benchmarks" style={{ color: "var(--accent2)", fontSize: "0.85rem", textDecoration: "none" }}>
-              Benchmarks 📊
-            </Link>
-            <Link href="/docs" style={{ color: "var(--status-info)", fontSize: "0.85rem", textDecoration: "none" }}>
-              {t("chrome.apiDocs")}
-            </Link>
-            <Link href="/settings" style={{ color: "var(--accent2)", fontSize: "0.85rem", textDecoration: "none" }}>
-              {t("home.settings")}
-            </Link>
-            <Link href="/listings" style={{ color: "var(--accent2)", fontSize: "14px", textDecoration: "none" }}>
-              {t("home.browse")}
-            </Link>
-          </div>
-        </div>
-        <p className="muted">{t("home.tagline")}</p>
-        <div style={{ display: "flex", gap: "12px", alignItems: "center" }}>
-          <WalletButton />
-          <a
-            href="/simulator"
-            style={{
-              display: "inline-block",
-              marginTop: "14px",
-              padding: "10px 18px",
-              background: "var(--surface-subtle)",
-              border: "1px solid var(--line)",
-              borderRadius: "8px",
-              color: "var(--accent2)",
-              textDecoration: "none",
-              fontWeight: 600,
-              fontSize: "14px",
-            }}
-          >
-            {t("chrome.simulatorLink")}
-          </a>
-        </div>
-      </main>
-    );
+    return <LandingPage />;
   }
 
   return (
