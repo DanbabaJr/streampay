@@ -9,45 +9,29 @@
 //!
 //! # Entry points
 //!
+//! This is the CORE contract of the split (see `docs/SPLIT_DESIGN.md`):
+//! the hot stream lifecycle and the funds. Governance, policy, sponsor,
+//! scheduling, disputes, ownership/rate renegotiation, lineage, and batch
+//! withdrawals live in the `stream-admin` contract, which dispatches
+//! privileged actions here through `admin_apply` after the one-time
+//! `set_admin_contract` wiring. `withdraw_all` was removed in the split;
+//! claim-all is `recipient_streams` paging plus chunked `withdraw_many`
+//! (admin).
+//!
 //! - [`StreamingPayments::create_stream`] — open a stream and pull the deposit
 //! - [`StreamingPayments::create_streams`] — atomically create a batch of streams
 //! - [`StreamingPayments::withdraw`] — recipient claims accrued funds
 //! - [`StreamingPayments::withdraw_max`] — recipient claims *all* accrued
 //!   funds in one atomic call
-//! - [`StreamingPayments::withdraw_all`] — recipient batch-claims accrued
-//!   funds across all streams with pagination and asset aggregation
 //! - [`StreamingPayments::cancel_stream`] — sender (or recipient, if the
 //!   stream is `cancelable`) closes the stream with a pro-rata split
 //! - [`StreamingPayments::top_up`] — add funds to a running stream
-//! - [`StreamingPayments::raise_dispute`] — recipient flags the stream
-//!   (wrong address, coerced creation) for a bond; cancel/top-up are frozen
-//!   until the sender resolves or the timelock expires
-//! - [`StreamingPayments::resolve_dispute`] — sender accepts (unwind +
-//!   refund bond) or rejects as bad-faith (bond slashed, stream resumes)
-//! - [`StreamingPayments::expire_dispute`] — anyone, after the timelock:
-//!   bond split, stream resumes
-//! - [`StreamingPayments::propose_ownership_transfer`] /
-//!   [`StreamingPayments::accept_ownership_transfer`] /
-//!   [`StreamingPayments::cancel_ownership_transfer`] — two-step handoff of
-//!   the sender (payer) or recipient (claimant) role
-//! - [`StreamingPayments::propose_rate_change`] /
-//!   [`StreamingPayments::accept_rate_change`] /
-//!   [`StreamingPayments::cancel_rate_change`] — two-step renegotiation of the
-//!   streaming rate, rebalancing the deposit at acceptance so neither party can
-//!   change what is owed alone
 //! - [`StreamingPayments::create_stream_with_refund`] /
 //!   [`StreamingPayments::set_refund_target`] — route the refund of the
 //!   unstreamed remainder to an address other than the sender
-//! - [`StreamingPayments::sponsored_withdraw`] — an operator relays a
-//!   recipient’s claim and a sponsor absorbs the gas, guarded by a budget
-//!   ledger and nonce replay protection (see the `sponsor` module docs)
-//! - [`StreamingPayments::register_sponsor`] /
-//!   [`StreamingPayments::enroll_beneficiary`] /
-//!   [`StreamingPayments::rotate_operator_key`] — sponsorship setup
-//! - [`StreamingPayments::get_stream`] / [`StreamingPayments::available`] /
-//!   [`StreamingPayments::pending_ownership_transfer`] — read-only views
-//! - [`StreamingPayments::get_dispute`] /
-//!   [`StreamingPayments::required_dispute_bond`] — dispute read-only views
+//! - [`StreamingPayments::get_stream`] / [`StreamingPayments::available`] —
+//!   read-only views
+//! - [`StreamingPayments::get_dispute`] — dispute read-only view
 //! - [`StreamingPayments::recipient_streams`] /
 //!   [`StreamingPayments::sender_streams`] — paginated on-chain discovery
 //!   indexes per address
@@ -93,37 +77,23 @@ mod clock_skew_test;
 mod differential_harness;
 #[cfg(test)]
 mod differential_test;
-#[cfg(test)]
-mod error_surface_test;
-#[cfg(test)]
-mod oracle_staleness_test;
 
 #[cfg(test)]
 mod atomic_nft_test;
 mod dispute;
-#[cfg(test)]
-mod dispute_lifecycle_test;
 mod dust;
 #[cfg(test)]
 mod dust_test;
-mod errors;
 #[cfg(test)]
 mod event_registry;
 mod events;
-mod governance;
-#[cfg(test)]
-mod governance_property_test;
-#[cfg(test)]
-mod governance_test;
+// Governance tests moved to the  crate (issue #441);
+//  and  live there now.
 pub mod hooks;
 #[cfg(test)]
 mod hostile_token_fuzz_test;
 mod lineage;
-#[cfg(test)]
-mod lineage_test;
 mod migration;
-#[cfg(test)]
-mod migration_test;
 mod nft_link;
 pub mod oracle;
 mod policy;
@@ -133,16 +103,6 @@ mod receivables_conditions_templates_hooks_test;
 pub mod reputation;
 #[cfg(test)]
 mod reputation_test;
-mod schedule;
-#[cfg(test)]
-mod schedule_test;
-#[cfg(test)]
-mod schema_guard_test;
-pub(crate) mod sponsor;
-#[cfg(test)]
-mod sponsor_property_test;
-#[cfg(test)]
-mod sponsor_test;
 #[cfg(test)]
 mod storage_golden;
 mod stream;
@@ -157,7 +117,7 @@ pub mod verification;
 
 pub use hooks::{HookEventClass, HookFailurePolicy, StreamHook};
 pub use lineage::StreamLineage;
-pub use oracle::{ConditionPredicate, ConditionStatus, StreamCondition};
+pub use oracle::{ConditionAttestation, ConditionPredicate, ConditionStatus, StreamCondition};
 pub use receivables::{Advance, ReceivablesConfig};
 pub use templates::{StreamTemplate, TemplateLineage};
 
@@ -173,40 +133,27 @@ pub use dispute::{
     MIN_DISPUTE_BOND,
 };
 pub use dust::{MIN_CLAIM_AMOUNT, MIN_STREAM_DEPOSIT, SWEEP_GRACE_SECONDS};
-pub use errors::StreamError;
 pub use events::{
-    AdvanceDrawn, AdvanceLiquidated, AdvanceRepaid, BatchWithdrawSummary, BeneficiaryEnrolled,
-    ConditionExpired, ConditionMet, ConditionRegistered, ContractFrozenStateChanged,
-    ContractUpgraded, DisputeExpired, DisputeRaised, DisputeResolved, FeeCharged, FeeWithdrawn,
-    GovernanceActionExecuted, GovernanceActionProposed, GovernanceActionSigned,
-    GovernanceActionVetoed, GovernanceSignersSet, HookFailed, HookInvoked, HookRegistered,
-    MergeStream, MigrationExported, MigrationFinalized, MigrationImported, OperatorKeyRotated,
-    OracleConfigUpdated, OracleStaleFallback, OracleTimeReported, OwnershipAccepted,
-    OwnershipProposed, PolicyAssetExecuted, PolicyAssetQueued, PolicyHandoffAccepted,
-    PolicyHandoffCancelled, PolicyHandoffProposed, PolicyInitialized, RateChangeAccepted,
-    RateChangeProposed, ReputationUpdated, ScheduledIntentCancelled, ScheduledIntentExpired,
-    ScheduledStreamExecuted, SenderTransferExpired, SenderTransferProposed, SenderTransferred,
-    SplitStream, SponsorActiveSet, SponsorClaim, SponsorRegistered, StorageMigrated,
-    StreamCancelled, StreamCreated, StreamNftLinkFailed, StreamNftMinted, StreamPaused,
-    StreamPolicySet, StreamRecordMigrated, StreamRefundTargetChanged, StreamResumed,
-    StreamScheduled, StreamSwept, StreamToppedUp, StreamsCreated, TemplateApproved,
-    TemplateInstantiated, UpgradeCancelled, UpgradeProposed, Withdrawn,
-};
-pub use governance::{
-    GovernanceAction, Proposal, DEFAULT_VETO_WINDOW_SECONDS, MAX_SIGNERS, MIN_VETO_WINDOW_SECONDS,
-    REQUIRED_SIGNATURES, ROTATION_WINDOW_MULTIPLIER,
+    AdvanceDrawn, AdvanceLiquidated, AdvanceRepaid, ContractFrozenStateChanged, ContractUpgraded,
+    FeeCharged, FeeWithdrawn, HookFailed, HookInvoked, HookRegistered, MigrationExported,
+    MigrationFinalized, MigrationImported, OracleConfigUpdated, OracleStaleFallback,
+    OracleTimeReported, ReputationUpdated, StorageMigrated, StreamCancelled, StreamCreated,
+    StreamNftLinkFailed, StreamNftMinted, StreamPaused, StreamPolicySet, StreamRecordMigrated,
+    StreamRefundTargetChanged, StreamResumed, StreamSwept, StreamToppedUp, StreamsCreated,
+    TemplateApproved, TemplateInstantiated, UpgradeCancelled, UpgradeProposed, Withdrawn,
 };
 pub use migration::{
     ExportPhase, ExportSession, ImportPhase, ImportSession, MigrationGlobals, MigrationProof,
     MigrationRecord, MigrationSourceApi, MAX_MIGRATION_PAGE_RECORDS,
 };
 pub use oracle::{OracleConfig, OracleReport, ResolvedTime, DEFAULT_MAX_STALE_SECONDS};
-pub use policy::{
-    validate_rate_args, validate_stream_args, validate_top_up_args, QueuedAssetChange, StreamPolicy,
-};
+pub use policy::{validate_rate_args, validate_stream_args, validate_top_up_args, StreamPolicy};
 pub use reputation::{ReputationRecord, ReputationView};
-pub use schedule::{IntentStatus, ScheduledIntent, MAX_OCCURRENCES};
-pub use sponsor::{PeriodSpend, SponsorConfig};
+use streampay_types::AdminAction;
+pub use streampay_types::StreamError;
+pub use streampay_types::{IntentStatus, RateChangeResult, ScheduledIntent};
+pub use streampay_types::{LineageChild, LineageInput};
+pub use streampay_types::{PeriodSpend, SponsorConfig};
 // `streamed_at` is re-exported for the fuzz target and downstream rate
 // calculators: it is a pure function requiring no `Env`.
 pub use stream::{
@@ -1600,214 +1547,44 @@ impl StreamingPayments {
         Ok(amount)
     }
 
+    // ------------------------------------------------------- batch withdrawal
+    // `withdraw_many` lives in the admin contract (issue #441): the batch
+    // orchestration (dedup, strict/non-strict handling, per-entry reporting,
+    // the `BatchWithdrawSummary` event) moved there, and the per-stream
+    // settlement stays here behind this setter. `withdraw_all` was CUT in the
+    // same step (see below): its outcome is replicable with the existing
+    // `recipient_streams` view + `withdraw_many`, and its per-asset transfer
+    // aggregation cannot leave the core contract.
     #[cfg_attr(
         not(target_family = "wasm"),
-        doc = " Claims the entire accrued balance of up to [`MAX_WITHDRAW_BATCH`] streams"
+        doc = " Settles one batch-withdrawal entry the admin contract validated:"
     )]
     #[cfg_attr(
         not(target_family = "wasm"),
-        doc = " in one transaction, through the exact single-stream claim path."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Every entry runs [`Self::settle_accrued`] — the same function"
+        doc = " the stream must belong to `recipient` and be active; pays the whole"
     )]
     #[cfg_attr(
         not(target_family = "wasm"),
-        doc = " `withdraw_max` uses — so the batch inherits the CEI ordering, accrual"
+        doc = " accrued-but-unwithdrawn balance and returns the amount paid. Only"
     )]
     #[cfg_attr(
         not(target_family = "wasm"),
-        doc = " math, TTL extension and per-stream [`Withdrawn`] event of the audited"
+        doc = " the wired admin contract may call this."
     )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " single path instead of restating any of it. One authorization covers the"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " batch: the caller must be the recipient of *every* stream listed, so a"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " holder can never claim a counterparty's stream by adding its id"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " (rejected per-entry with [`StreamError::NotAuthorized`])."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " **Per-entry isolation.** A stream that fails a pre-payout check — not"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " found, not yours, not active, nothing accrued, overflow — comes back as a"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " [`WithdrawEntry`] carrying that error's code and `amount: 0`, and is"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " *skipped*: its siblings still pay out. Payout failures are the deliberate"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = " exception:")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " [`StreamError::RecipientPayoutFailed`] aborts the whole call, because"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " the effects of a claim (the `withdrawn` update, the `Withdrawn` event)"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " are written *before* the token interaction, as CEI requires, and a"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " published event cannot be un-published. Skipping a failed payout would"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " therefore mean un-writing state after an external call — the exact"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " reentrancy hazard the ordering exists to prevent. Aborting instead lets"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " the host roll the transaction back as if it never ran."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " **`strict`.** `false` (the default behaviour) keeps partial success: the"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " call settles what it can and reports the rest. `true` turns any"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " per-entry rejection into a revert of the whole call, returning that"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " error, so an all-or-nothing claim either settles every stream or none."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " The call reverts before reading any state when `stream_ids` is empty"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " ([`StreamError::WithdrawBatchEmpty`]), longer than"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " [`MAX_WITHDRAW_BATCH`] ([`StreamError::WithdrawBatchTooLarge`]), or"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " contains a repeated id ([`StreamError::WithdrawDuplicateStreamIds`]) —"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " a duplicate would otherwise claim against state its first occurrence has"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = " already rewritten.")]
-    pub fn withdraw_many(
+    pub fn admin_withdraw_one(
         env: Env,
+        admin: Address,
+        stream_id: u64,
         recipient: Address,
-        stream_ids: Vec<u64>,
-        strict: bool,
-    ) -> Result<Vec<WithdrawEntry>, StreamError> {
-        let count = stream_ids.len();
-        if count == 0 {
-            return Err(surface::reject(Branch::WithdrawManyEmpty));
+    ) -> Result<i128, StreamError> {
+        let wired = stream::admin_contract(&env)
+            .ok_or_else(|| surface::reject(Branch::AdminApplyNotAdmin))?;
+        if admin != wired {
+            return Err(surface::reject(Branch::AdminApplyNotAdmin));
         }
-        if count > stream::MAX_WITHDRAW_BATCH {
-            return Err(surface::reject(Branch::WithdrawManyTooLarge));
-        }
-        let mut seen = Vec::new(&env);
-        for id in stream_ids.iter() {
-            if seen.contains(id) {
-                return Err(surface::reject(Branch::WithdrawManyDuplicateIds));
-            }
-            seen.push_back(id);
-        }
-
-        Self::require_not_frozen(&env)?;
-        recipient.require_auth();
-
-        let mut entries = Vec::new(&env);
-        let mut paid = Vec::new(&env);
-        let mut total: i128 = 0;
-        let mut skipped: u32 = 0;
-        for id in stream_ids.iter() {
-            let result = Self::authorize_batch_withdrawal(&env, id, &recipient)
-                .and_then(|mut s| Self::settle_accrued(&env, id, &mut s));
-            if strict {
-                // Any per-entry rejection aborts the batch, so the entries that
-                // already settled are rolled back with it.
-                if let Err(error) = &result {
-                    return Err(*error);
-                }
-            } else if result == Err(StreamError::RecipientPayoutFailed) {
-                // The one error that cannot be reported per entry. This entry's
-                // effects — the `withdrawn` update and the `Withdrawn` event —
-                // were written before the token was called, as CEI requires,
-                // and neither can be un-written nor un-published for a single
-                // entry. Reporting it as a skip would leave the ledger claiming
-                // that money left when nothing moved, so the whole call
-                // reverts and the host discards every entry's effects instead.
-                return Err(StreamError::RecipientPayoutFailed);
-            }
-            let entry = match result {
-                Ok(amount) => {
-                    total = total
-                        .checked_add(amount)
-                        .ok_or_else(|| surface::reject(Branch::WithdrawManyTotalOverflow))?;
-                    paid.push_back(WithdrawOutcome {
-                        stream_id: id,
-                        amount,
-                    });
-                    WithdrawEntry {
-                        stream_id: id,
-                        amount,
-                        code: 0,
-                    }
-                }
-                Err(error) => {
-                    skipped += 1;
-                    WithdrawEntry {
-                        stream_id: id,
-                        amount: 0,
-                        code: error.code(),
-                    }
-                }
-            };
-            entries.push_back(entry);
-        }
-
-        #[cfg(test)]
-        cei_trace::record("event BatchWithdrawSummary");
-        BatchWithdrawSummary {
-            settled: paid.clone(),
-            total,
-            requested: count,
-            skipped,
-            recipient,
-        }
-        .publish(&env);
-
-        Ok(entries)
+        admin.require_auth();
+        let mut s = Self::authorize_batch_withdrawal(&env, stream_id, &recipient)?;
+        Self::settle_accrued(&env, stream_id, &mut s)
     }
 
     /// Shared claim tail for `withdraw_max` and every `withdraw_many` entry:
@@ -1831,123 +1608,14 @@ impl StreamingPayments {
         Ok(amount)
     }
 
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Claims every stream on one page of the recipient's index in one transaction,"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " paying one aggregated transfer per asset instead of one per stream."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " The page is `page_bounds` (default: offset 0, [`MAX_PAGE_SIZE`] streams; a"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " `limit` of 0 or above the cap is clamped to it), which keeps a call under the"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " ledger-entry limit. `next_offset` is `Some` while the index has more streams."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Each stream goes through the same checks and accrual math as `withdraw_max`."
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " A stream that fails one of them before paying (not yours, not active, nothing"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " accrued, overflow) is reported in `failed_streams` and skipped; the others"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " still pay. As in `withdraw_many`, a refused token transfer is the exception:"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " state and `Withdrawn` events are written before tokens move, so"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " [`StreamError::RecipientPayoutFailed`] reverts the whole call."
-    )]
-    pub fn withdraw_all(
-        env: Env,
-        recipient: Address,
-        page_bounds: Option<PageBounds>,
-    ) -> Result<WithdrawAllResult, StreamError> {
-        Self::require_not_frozen(&env)?;
-        recipient.require_auth();
-
-        let offset = page_bounds.map(|b| b.offset).unwrap_or(0);
-        let limit = match page_bounds.map(|b| b.limit) {
-            None | Some(0) => stream::MAX_PAGE_SIZE,
-            Some(l) => l.min(stream::MAX_PAGE_SIZE),
-        };
-
-        let key = stream::DataKey::RecipientStreams(recipient.clone());
-        let (stream_ids, total_count) = stream::page_stream_ids_with_len(&env, &key, offset, limit);
-        let end = offset.saturating_add(stream_ids.len());
-        let next_offset = if end < total_count { Some(end) } else { None };
-
-        let mut transfers: Vec<AssetTransfer> = Vec::new(&env);
-        let mut successful_stream_ids = Vec::new(&env);
-        let mut failed_streams = Vec::new(&env);
-
-        // Checks and effects for every stream first; no tokens move in this loop.
-        for id in stream_ids.iter() {
-            let claim = Self::authorize_batch_withdrawal(&env, id, &recipient).and_then(|mut s| {
-                let amount = Self::accrued_balance(&env, id, &s)?;
-                let slot = transfers.iter().position(|t| t.token == s.token);
-                let total = slot
-                    .map_or(Some(amount), |i| {
-                        transfers.get_unchecked(i as u32).amount.checked_add(amount)
-                    })
-                    .ok_or_else(|| surface::reject(Branch::WithdrawManyTotalOverflow))?;
-                Self::record_payout(&env, &mut s, amount)?;
-                let transfer = AssetTransfer {
-                    token: s.token.clone(),
-                    amount: total,
-                };
-                match slot {
-                    Some(i) => transfers.set(i as u32, transfer),
-                    None => transfers.push_back(transfer),
-                }
-                Ok(())
-            });
-            match claim {
-                Ok(()) => successful_stream_ids.push_back(id),
-                Err(error) => failed_streams.push_back(ClaimFailure {
-                    stream_id: id,
-                    error_code: error.code(),
-                }),
-            }
-        }
-
-        // Interactions: one transfer per asset. A refusal reverts everything above.
-        for t in transfers.iter() {
-            push(
-                &env,
-                &t.token,
-                &stream::muxed(&recipient),
-                t.amount,
-                Branch::RecipientPayoutFailed,
-            )?;
-        }
-
-        Ok(WithdrawAllResult {
-            transfers,
-            successful_stream_ids,
-            failed_streams,
-            next_offset,
-        })
-    }
+    // `withdraw_all` was CUT in issue #441 (WASM-size budget): it claimed a
+    // page of the recipient's index with one aggregated transfer per asset.
+    // The same outcome is available from the existing `recipient_streams`
+    // view + `withdraw_many` (now in the admin contract), which pays one
+    // transfer per stream instead of one per asset. The
+    // `WithdrawAllResult` / `AssetTransfer` / `ClaimFailure` / `PageBounds`
+    // types are retained in `stream.rs` for the baseline test client only;
+    // no entrypoint references them anymore.
 
     /// Batch-mode authorization: the stream must exist, belong to the batch
     /// caller, and be active.
@@ -2477,805 +2145,6 @@ impl StreamingPayments {
         doc = " throughout — the freeze targets the stream's lifecycle, not the"
     )]
     #[cfg_attr(not(target_family = "wasm"), doc = " recipient's earned balance.")]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Returns the recorded dispute (bond, window, expiry timestamp)."
-    )]
-    pub fn raise_dispute(env: Env, stream_id: u64) -> Result<Dispute, StreamError> {
-        let s = stream::get_stream(&env, stream_id)?;
-        if s.status != StreamStatus::Active {
-            return Err(surface::reject(Branch::StreamNotActive));
-        }
-        if dispute::get_dispute_opt(&env, stream_id).is_some() {
-            return Err(surface::reject(Branch::RaiseDisputeAlreadyActive));
-        }
-        s.recipient.require_auth();
-
-        let bond = dispute::required_bond(s.deposit, dispute::dispute_count(&env, stream_id))?;
-
-        // Interaction: pull the bond from the recipient (a prior approval is
-        // required, like `create_stream`'s deposit pull).
-        TokenClient::new(&env, &s.token).transfer_from(
-            &env.current_contract_address(),
-            &s.recipient,
-            &env.current_contract_address(),
-            &bond,
-        );
-
-        // Effects: open the dispute and record the round (escalating bond).
-        let now = env.ledger().timestamp();
-        let d = Dispute {
-            stream_id,
-            raised_by: s.recipient.clone(),
-            bond,
-            started_at: now,
-            expires_at: now.saturating_add(dispute::DISPUTE_TIMEOUT_SECONDS),
-        };
-        dispute::put_dispute(&env, &d);
-        dispute::bump_dispute_count(&env, stream_id);
-
-        DisputeRaised {
-            stream_id,
-            recipient: s.recipient,
-            bond,
-            expires_at: d.expires_at,
-        }
-        .publish(&env);
-
-        Ok(d)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Sender-only resolution of an open dispute:"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " * `accept = true` — the dispute is legitimate: the bond is refunded"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = "   to the recipient and the stream is unwound with the standard"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = "   pro-rata cancel split (a `StreamCancelled` event accompanies the"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = "   `DisputeResolved`). If the stream already depleted during the"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = "   dispute (the recipient withdrew everything), only the bond is"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "   refunded.")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " * `accept = false` — bad faith: the bond is slashed to the sender as"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = "   compensation for the frozen window, and the stream resumes normal"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "   operation immediately.")]
-    pub fn resolve_dispute(
-        env: Env,
-        caller: Address,
-        stream_id: u64,
-        accept: bool,
-    ) -> Result<(), StreamError> {
-        caller.require_auth();
-
-        let mut s = stream::get_stream(&env, stream_id)?;
-        let d = dispute::get_dispute(&env, stream_id)?;
-        if caller != s.sender {
-            return Err(surface::reject(Branch::ResolveCallerNotSender));
-        }
-
-        // Effects: close the dispute, then optionally unwind the stream.
-        dispute::delete_dispute(&env, stream_id);
-
-        let (recipient_settlement, sender_settlement) =
-            if accept && s.status == StreamStatus::Active {
-                let amounts = stream::cancel_amounts(&env, &s)?;
-                s.status = StreamStatus::Cancelled;
-                s.withdrawn = s
-                    .withdrawn
-                    .checked_add(amounts.0)
-                    .ok_or(StreamError::MathOverflow)?;
-                stream::put_stream(&env, &s);
-
-                StreamCancelled {
-                    stream_id,
-                    cancelled_by: caller.clone(),
-                    recipient_amount: amounts.0,
-                    sender_amount: amounts.1,
-                }
-                .publish(&env);
-                amounts
-            } else {
-                (0, 0)
-            };
-
-        DisputeResolved {
-            stream_id,
-            sender: s.sender.clone(),
-            accept,
-            bond: d.bond,
-        }
-        .publish(&env);
-
-        // Reputation (#574): a resolved dispute is a scored outcome — the
-        // favoured party gains, the other loses. Still effects-only: no
-        // tokens move here (the bond/settlement transfers follow below).
-        reputation::record_dispute_resolution(&env, &s, accept, env.ledger().timestamp());
-
-        // Interactions last (CEI): bond refund/slash plus settlement.
-        let token = TokenClient::new(&env, &s.token);
-        let bond_to_recipient = if accept { d.bond } else { 0 };
-        let bond_to_sender = if accept { 0 } else { d.bond };
-        if bond_to_recipient + recipient_settlement > 0 {
-            token.transfer(
-                &env.current_contract_address(),
-                stream::muxed(&s.recipient),
-                &(bond_to_recipient + recipient_settlement),
-            );
-        }
-        if bond_to_sender + sender_settlement > 0 {
-            token.transfer(
-                &env.current_contract_address(),
-                stream::muxed(&s.sender),
-                &(bond_to_sender + sender_settlement),
-            );
-        }
-
-        Ok(())
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Closes a dispute whose timelock has fully elapsed: the bond is split"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " (sender receives the upper half as compensation for the frozen"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " window, the recipient the remainder) and the stream resumes normally."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Callable by anyone once `now >= expires_at` — no authorization is"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " involved and no funds ever move to the trigger. Reverting the split"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " to a full bond refund would make serial disputes free for a patient"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " griefer; see `docs/ARCHITECTURE.md` for the griefing-threshold math."
-    )]
-    pub fn expire_dispute(env: Env, stream_id: u64) -> Result<(), StreamError> {
-        let s = stream::get_stream(&env, stream_id)?;
-        let d = dispute::get_dispute(&env, stream_id)?;
-        if env.ledger().timestamp() < d.expires_at {
-            return Err(surface::reject(Branch::ExpireDisputeTooEarly));
-        }
-
-        // Effects: close the dispute; the stream entry was never touched.
-        dispute::delete_dispute(&env, stream_id);
-        let (sender_share, recipient_share) = dispute::bond_shares(d.bond);
-
-        DisputeExpired {
-            stream_id,
-            recipient: s.recipient.clone(),
-            bond: d.bond,
-            sender_share,
-            recipient_share,
-        }
-        .publish(&env);
-
-        // Interactions last (CEI).
-        let token = TokenClient::new(&env, &s.token);
-        if recipient_share > 0 {
-            token.transfer(
-                &env.current_contract_address(),
-                stream::muxed(&s.recipient),
-                &recipient_share,
-            );
-        }
-        if sender_share > 0 {
-            token.transfer(
-                &env.current_contract_address(),
-                stream::muxed(&s.sender),
-                &sender_share,
-            );
-        }
-
-        Ok(())
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Proposes handing the caller's stream role (sender or recipient) to"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " `new_owner`. The role does not move until `new_owner` calls"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " [`StreamingPayments::accept_ownership_transfer`]."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " * Only the current sender or recipient may propose; their authorization"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = "   is required. A stranger is rejected with [`StreamError::NotAuthorized`]."
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " * The stream must be `Active`: ownership of a cancelled or depleted"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = "   stream has no future claims and cannot be transferred."
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " * Proposing to the current holder of the same role is rejected with"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = "   [`StreamError::InvalidTransferTarget`]."
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " * At most one unexpired proposal exists per stream. Proposing again"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = "   while one is pending reverts with"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = "   [`StreamError::OwnershipProposalPending`]; an expired proposal is"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "   removed and replaced.")]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " No tokens move and no accounting field changes at proposal time. The"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " target is recorded under its own storage key with a seven-day"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " acceptance window ([`OWNERSHIP_PROPOSAL_TTL_SECONDS`])."
-    )]
-    pub fn propose_ownership_transfer(
-        env: Env,
-        caller: Address,
-        stream_id: u64,
-        new_owner: Address,
-    ) -> Result<(), StreamError> {
-        Self::require_not_frozen(&env)?;
-        caller.require_auth();
-
-        let s = stream::get_stream(&env, stream_id)?;
-        if s.status != StreamStatus::Active {
-            return Err(surface::reject(Branch::StreamNotActive));
-        }
-        let role = Self::role_of(&s, &caller)?;
-        let current_owner = match role {
-            OwnershipRole::Sender => &s.sender,
-            OwnershipRole::Recipient => &s.recipient,
-        };
-        if new_owner == *current_owner {
-            return Err(surface::reject(Branch::ProposeInvalidTarget));
-        }
-
-        let now = env.ledger().timestamp();
-        if let Some(existing) = stream::get_pending_ownership(&env, stream_id) {
-            if now < existing.expires_at {
-                return Err(surface::reject(Branch::ProposeAlreadyPending));
-            }
-            // Stale proposals are cleared lazily so a fresh target can be
-            // proposed without a separate cleanup transaction.
-            stream::remove_pending_ownership(&env, stream_id);
-        }
-
-        let pending = PendingOwnership {
-            stream_id,
-            proposed_by: caller.clone(),
-            new_owner: new_owner.clone(),
-            role,
-            expires_at: now.saturating_add(OWNERSHIP_PROPOSAL_TTL_SECONDS),
-        };
-        stream::put_pending_ownership(&env, &pending);
-
-        OwnershipProposed {
-            stream_id,
-            current_owner: caller,
-            new_owner,
-            role,
-            expires_at: pending.expires_at,
-        }
-        .publish(&env);
-
-        Ok(())
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Accepts a pending ownership proposal. Only the proposal's `new_owner`"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " may call this, and their authorization is required."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " On success the sender or recipient role moves to the caller. The"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " stream's accounting fields (`deposit`, `withdrawn`, `start_time`,"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " `end_time`, `token`, `status`, `use_oracle`) are untouched, so accrual"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " and the `0 <= withdrawn <= streamed <= deposit` invariant are unchanged:"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " what moves is the right to future payouts (recipient) or future top-ups"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " / cancellation refunds (sender). The stream id is appended to the new"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " holder's discovery index; the previous holder's append-only index keeps"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = " its historical entry.")]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Expired proposals cannot be accepted: the call reverts with"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " [`StreamError::OwnershipProposalExpired`]. Reverts roll back storage"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " writes, so the stale entry stays stored but is ignored forever after"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " its window; a later proposal replaces it (see"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " [`StreamingPayments::propose_ownership_transfer`])."
-    )]
-    pub fn accept_ownership_transfer(
-        env: Env,
-        caller: Address,
-        stream_id: u64,
-    ) -> Result<(), StreamError> {
-        Self::require_not_frozen(&env)?;
-        caller.require_auth();
-
-        let pending = stream::get_pending_ownership(&env, stream_id)
-            .ok_or_else(|| surface::reject(Branch::NoPendingOwnership))?;
-        if caller != pending.new_owner {
-            return Err(surface::reject(Branch::AcceptNotTarget));
-        }
-        if env.ledger().timestamp() >= pending.expires_at {
-            return Err(surface::reject(Branch::OwnershipProposalExpired));
-        }
-
-        let mut s = stream::get_stream(&env, stream_id)?;
-        if s.status != StreamStatus::Active {
-            return Err(surface::reject(Branch::StreamNotActive));
-        }
-
-        // The proposal could only have been created by the address currently
-        // holding `role`, and role transfers always clear the pending key, so
-        // `proposed_by` is the previous owner by construction.
-        let previous_owner = match pending.role {
-            OwnershipRole::Sender => {
-                s.sender = caller.clone();
-                pending.proposed_by.clone()
-            }
-            OwnershipRole::Recipient => {
-                s.recipient = caller.clone();
-                pending.proposed_by.clone()
-            }
-        };
-
-        stream::put_stream(&env, &s);
-        match pending.role {
-            OwnershipRole::Sender => stream::index_sender(&env, &caller, stream_id),
-            OwnershipRole::Recipient => stream::index_recipient(&env, &caller, stream_id),
-        }
-        stream::remove_pending_ownership(&env, stream_id);
-
-        OwnershipAccepted {
-            stream_id,
-            previous_owner,
-            new_owner: caller,
-            role: pending.role,
-        }
-        .publish(&env);
-
-        Ok(())
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Cancels a pending ownership proposal. Only the current role holder that"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " created the proposal may cancel it; their authorization is required."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Cancelling is allowed after the proposal's acceptance window has"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " elapsed (it simply clears the stale entry). It emits no event: the"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " proposal never changed the stream, and `OwnershipProposed` remains the"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " permanent record that a proposal once existed."
-    )]
-    pub fn cancel_ownership_transfer(
-        env: Env,
-        caller: Address,
-        stream_id: u64,
-    ) -> Result<(), StreamError> {
-        Self::require_not_frozen(&env)?;
-        caller.require_auth();
-
-        let pending = stream::get_pending_ownership(&env, stream_id)
-            .ok_or_else(|| surface::reject(Branch::NoPendingOwnership))?;
-        if caller != pending.proposed_by {
-            return Err(surface::reject(Branch::CancelProposalNotProposer));
-        }
-        stream::remove_pending_ownership(&env, stream_id);
-        Ok(())
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Read-only view of a stream's pending ownership proposal, if any."
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Reading extends the proposal's storage TTL; unknown streams simply"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = " return `None`.")]
-    pub fn pending_ownership_transfer(env: Env, stream_id: u64) -> Option<PendingOwnership> {
-        stream::get_pending_ownership(&env, stream_id)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Proposes handing the **sender** role of a stream to a new address."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Only the current sender may propose, and the proposal does not move the"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " role: a sender transfer changes who pays the recipient and who can"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " cancel the stream, so it is the *recipient's* decision to take. The"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " proposal therefore waits for [`StreamingPayments::accept_sender_transfer`]"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " from the recipient, inside `OWNERSHIP_PROPOSAL_TTL_SECONDS`."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " `nonce` is the caller's freshness marker. It is stored with the proposal,"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " echoed by the proposal's events and must be repeated exactly by the"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " consent, so a consent can never land on a proposal that was replaced in"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = " the meantime.")]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " `transfer_refund_rights` decides, up front, what the recipient is"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " consenting to: with `false` (the default meaning auditors expect) the"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " deposit's refund claim stays with the original sender, and only the role"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " moves; with `true` the claim moves to `new_sender` as well. Refund rights"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " are never implied by a role change — the flag is the whole mechanism."
-    )]
-    pub fn propose_sender_transfer(
-        env: Env,
-        caller: Address,
-        stream_id: u64,
-        new_sender: Address,
-        nonce: u64,
-        transfer_refund_rights: bool,
-    ) -> Result<(), StreamError> {
-        Self::require_not_frozen(&env)?;
-        caller.require_auth();
-
-        let s = stream::get_stream(&env, stream_id)?;
-        if s.status != StreamStatus::Active {
-            return Err(surface::reject(Branch::StreamNotActive));
-        }
-        if caller != s.sender {
-            return Err(surface::reject(Branch::ProposeNotAuthorized));
-        }
-        // The recipient stays who they are; handing the payer role to the
-        // recipient would collapse both roles onto one address.
-        if new_sender == s.sender || new_sender == s.recipient {
-            return Err(surface::reject(Branch::ProposeInvalidTarget));
-        }
-
-        let now = env.ledger().timestamp();
-        if let Some(existing) = stream::get_pending_sender_transfer(&env, stream_id) {
-            if now < existing.expires_at {
-                return Err(surface::reject(Branch::SenderTransferPending));
-            }
-            // A proposal that aged out is replaced here rather than requiring a
-            // separate cleanup call; `expire_sender_transfer` exists for anyone
-            // who wants the reclaim (and its event) on its own.
-            stream::remove_pending_sender_transfer(&env, stream_id);
-        }
-
-        let pending = PendingSenderTransfer {
-            stream_id,
-            sender_from: caller.clone(),
-            new_sender: new_sender.clone(),
-            nonce,
-            expires_at: now.saturating_add(OWNERSHIP_PROPOSAL_TTL_SECONDS),
-            transfer_refund_rights,
-        };
-        stream::put_pending_sender_transfer(&env, &pending);
-
-        #[cfg(test)]
-        cei_trace::record("event SenderTransferProposed");
-        SenderTransferProposed {
-            stream_id,
-            sender_from: caller,
-            new_sender,
-            nonce,
-            expires_at: pending.expires_at,
-            transfer_refund_rights,
-        }
-        .publish(&env);
-
-        Ok(())
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Executes a proposed sender transfer on the recipient's consent."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " The caller must be the stream's **recipient** — the party whose"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " counterparty changes — and must present the proposal's nonce. On success"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " the role moves, the sender discovery indexes are re-pointed for both"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " sides, and the hop is appended to the stream's immutable sender log."
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " `deposit`, `withdrawn`, the time window and the token are untouched, so"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " accrual and the `0 <= withdrawn <= streamed <= deposit` invariant are"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = " unchanged.")]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " An elapsed window is [`StreamError::SenderTransferExpired`], never a"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " silent no-op; the stale entry is then reclaimed with"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " [`StreamingPayments::expire_sender_transfer`]."
-    )]
-    pub fn accept_sender_transfer(
-        env: Env,
-        caller: Address,
-        stream_id: u64,
-        nonce: u64,
-    ) -> Result<(), StreamError> {
-        Self::require_not_frozen(&env)?;
-        caller.require_auth();
-
-        let pending = stream::get_pending_sender_transfer(&env, stream_id)
-            .ok_or_else(|| surface::reject(Branch::SenderTransferNotFound))?;
-        let s = stream::get_stream(&env, stream_id)?;
-        if s.status != StreamStatus::Active {
-            return Err(surface::reject(Branch::StreamNotActive));
-        }
-        if caller != s.recipient {
-            return Err(surface::reject(Branch::SenderTransferNotConsenter));
-        }
-        if nonce != pending.nonce {
-            return Err(surface::reject(Branch::SenderTransferNonceMismatch));
-        }
-        if env.ledger().timestamp() >= pending.expires_at {
-            return Err(surface::reject(Branch::SenderTransferExpired));
-        }
-
-        // Effects (CEI): state first, then the event. No tokens move — this
-        // entrypoint changes roles only.
-        stream::apply_sender_transfer(&env, &s, &pending)?;
-        stream::remove_pending_sender_transfer(&env, stream_id);
-
-        #[cfg(test)]
-        cei_trace::record("event SenderTransferred");
-        SenderTransferred {
-            stream_id,
-            sender_from: pending.sender_from,
-            sender_to: pending.new_sender.clone(),
-            nonce,
-            refund_rights_transferred: pending.transfer_refund_rights,
-        }
-        .publish(&env);
-
-        Ok(())
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Reclaims a sender-transfer proposal whose acceptance window has elapsed."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Permissionless like the version-migration path: nothing about removing a"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " dead proposal can move funds or change an accounting field, so any keeper"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " may pay the gas to free the storage. Returns the reclaimed nonce so the"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " caller can confirm which proposal they removed."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Refuses while the proposal is still live ([`StreamError::"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " SenderTransferNotExpired`]) — the window, not a third party, is what ends"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " a recipient's option to consent — and with [`StreamError::"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " SenderTransferNotFound`] when there is nothing to reclaim."
-    )]
-    pub fn expire_sender_transfer(env: Env, stream_id: u64) -> Result<u64, StreamError> {
-        Self::require_not_frozen(&env)?;
-
-        let pending = stream::get_pending_sender_transfer(&env, stream_id)
-            .ok_or_else(|| surface::reject(Branch::SenderTransferNotFound))?;
-        if env.ledger().timestamp() < pending.expires_at {
-            return Err(surface::reject(Branch::SenderTransferNotExpired));
-        }
-        stream::remove_pending_sender_transfer(&env, stream_id);
-
-        #[cfg(test)]
-        cei_trace::record("event SenderTransferExpired");
-        SenderTransferExpired {
-            stream_id,
-            sender_from: pending.sender_from.clone(),
-            new_sender: pending.new_sender.clone(),
-            nonce: pending.nonce,
-        }
-        .publish(&env);
-
-        Ok(pending.nonce)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Read-only view of a stream's pending sender transfer, if any."
-    )]
-    pub fn pending_sender_transfer(env: Env, stream_id: u64) -> Option<PendingSenderTransfer> {
-        stream::get_pending_sender_transfer(&env, stream_id)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " The append-only sender-role log of a stream: who held the payer role at"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " creation and every consented hop since. Never rewritten, so the answer to"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " \"who funded this deposit?\" survives any number of transfers."
-    )]
     pub fn sender_history(env: Env, stream_id: u64) -> Result<SenderHistory, StreamError> {
         let s = stream::get_stream(&env, stream_id)?;
         Ok(stream::sender_history(&env, &s))
@@ -3296,17 +2165,6 @@ impl StreamingPayments {
     pub fn refund_target(env: Env, stream_id: u64) -> Result<Address, StreamError> {
         let s = stream::get_stream(&env, stream_id)?;
         Ok(stream::refund_target(&env, &s))
-    }
-
-    /// Resolves which role `caller` currently holds on `s`.
-    fn role_of(s: &Stream, caller: &Address) -> Result<OwnershipRole, StreamError> {
-        if caller == &s.sender {
-            Ok(OwnershipRole::Sender)
-        } else if caller == &s.recipient {
-            Ok(OwnershipRole::Recipient)
-        } else {
-            Err(surface::reject(Branch::ProposeNotAuthorized))
-        }
     }
 
     // --------------------------------------------- rate renegotiation (#54) --
@@ -3396,374 +2254,6 @@ impl StreamingPayments {
         not(target_family = "wasm"),
         doc = " seven-day acceptance window ([`RATE_PROPOSAL_TTL_SECONDS`])."
     )]
-    pub fn propose_rate_change(
-        env: Env,
-        caller: Address,
-        stream_id: u64,
-        amount_per_second: i128,
-    ) -> Result<(), StreamError> {
-        Self::require_not_frozen(&env)?;
-        caller.require_auth();
-
-        let s = stream::get_stream(&env, stream_id)?;
-        if s.status != StreamStatus::Active {
-            return Err(surface::reject(Branch::StreamNotActive));
-        }
-        if amount_per_second <= 0 {
-            return Err(surface::reject(Branch::RateProposalAmountNonPositive));
-        }
-        let now = env.ledger().timestamp();
-        if now >= s.end_time {
-            return Err(surface::reject(Branch::RateProposalWindowElapsed));
-        }
-        let counterparty = if caller == s.sender {
-            s.recipient.clone()
-        } else if caller == s.recipient {
-            s.sender.clone()
-        } else {
-            return Err(surface::reject(Branch::RateProposeNotAuthorized));
-        };
-
-        if let Some(existing) = stream::get_pending_rate_change(&env, stream_id) {
-            if now < existing.expires_at {
-                return Err(surface::reject(Branch::RateProposalPending));
-            }
-            // Expired proposals are cleared lazily so a fresh offer needs no
-            // separate cleanup transaction.
-            stream::remove_pending_rate_change(&env, stream_id);
-        }
-
-        let pending = PendingRateChange {
-            stream_id,
-            proposed_by: caller.clone(),
-            counterparty: counterparty.clone(),
-            amount_per_second,
-            expires_at: now.saturating_add(RATE_PROPOSAL_TTL_SECONDS),
-        };
-        stream::put_pending_rate_change(&env, &pending);
-
-        #[cfg(test)]
-        cei_trace::record("event RateChangeProposed");
-        RateChangeProposed {
-            stream_id,
-            proposed_by: caller,
-            counterparty,
-            amount_per_second,
-            expires_at: pending.expires_at,
-        }
-        .publish(&env);
-
-        Ok(())
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Accepts a pending rate change, rebalancing the deposit atomically."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Only the proposal's counterparty may accept, and their authorization"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " is required. The rate itself was fixed by the proposal; what acceptance"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " computes is what that rate now costs:"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " * `owed` — accrued at the change boundary `t` under the schedule that"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = "   was in force until now, i.e. `streamed` at `t`. It is carried into"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = "   the new schedule untouched, which is what makes the change unable to"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "   re-price the past.")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " * `reserved` — `amount_per_second * (end_time - t)`, an exact integer"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = "   product, floored by nothing and rounded by nothing: the new segment"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = "   accrues that amount over exactly that window, so it is fully streamed"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = "   at `end_time` with no rounding residue."
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " * `adjustment` — `reserved - (deposit - owed)`. Positive means the"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = "   old reserve no longer covers the new rate and the sender tops up the"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = "   shortfall; negative means the sender is refunded the freed remainder."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " The deposit becomes `owed + reserved`, so the accrual endpoint still"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " equals the deposit and the invariant `withdrawn <= streamed <= deposit`"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = " holds across the whole change.")]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Funds movement follows the direction of the change: a top-up is pulled"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " *before* any effect is written (like `top_up`), so a token that refuses"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " the pull leaves the schedule and the deposit untouched; a refund is paid"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " *after* the effects (like `cancel_stream`), so a token that refuses the"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " refund rolls the whole acceptance back and the proposal survives for a"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = " retry.")]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " An expired proposal cannot be accepted"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " ([`StreamError::RateProposalExpired`]), and neither can one whose parties"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " have moved on: if a role transferred after the offer was made, the"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " recorded proposer/counterparty pair is no longer the stream's sender and"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " recipient, and acceptance reverts with [`StreamError::NotAuthorized`]."
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " The stale offer blocks nothing — its proposer can always cancel it."
-    )]
-    pub fn accept_rate_change(
-        env: Env,
-        caller: Address,
-        stream_id: u64,
-    ) -> Result<(), StreamError> {
-        Self::require_not_frozen(&env)?;
-        caller.require_auth();
-
-        let pending = stream::get_pending_rate_change(&env, stream_id)
-            .ok_or_else(|| surface::reject(Branch::NoPendingRateChange))?;
-        if caller != pending.counterparty {
-            return Err(surface::reject(Branch::RateAcceptNotTarget));
-        }
-        if env.ledger().timestamp() >= pending.expires_at {
-            return Err(surface::reject(Branch::RateProposalExpired));
-        }
-
-        let mut s = stream::get_stream(&env, stream_id)?;
-        if s.status != StreamStatus::Active {
-            return Err(surface::reject(Branch::StreamNotActive));
-        }
-        // The recorded pair must still be exactly the stream's parties, in the
-        // same roles. A transfer of either role invalidates the offer rather
-        // than letting a change negotiated with an ex-party bind their
-        // successor's funds.
-        let still_negotiating = (caller == s.sender && pending.proposed_by == s.recipient)
-            || (caller == s.recipient && pending.proposed_by == s.sender);
-        if !still_negotiating {
-            return Err(surface::reject(Branch::RateAcceptStaleParties));
-        }
-
-        // The boundary is the stream's own clock (oracle-resolved like every
-        // other accrual read), clamped into the window: a proposal made before
-        // `start_time` starts the new rate at `start_time`, and one that outlives
-        // `end_time` has nothing left to re-rate.
-        let resolved = oracle::resolve_stream_time(&env, stream_id, s.uses_oracle());
-        let boundary = stream::accrual_now(&env, stream_id, resolved.timestamp).max(s.start_time);
-        if boundary >= s.end_time {
-            return Err(surface::reject(Branch::RateProposalWindowElapsed));
-        }
-        let remaining = (s.end_time - boundary) as i128;
-
-        policy::validate_rate_args(
-            policy::get_stream_policy(&env, Some(s.token.clone())).as_ref(),
-            pending.amount_per_second,
-        )?;
-
-        let segments = stream::get_rate_segments(&env, stream_id);
-        let owed = stream::streamed_amount_at_segments(&s, boundary, &segments)?;
-        // Exact by construction: the new segment's basis is its own window
-        // length, so `reserved` is what it streams, to the token.
-        let reserved = pending
-            .amount_per_second
-            .checked_mul(remaining)
-            .ok_or_else(|| surface::reject(Branch::RateReserveOverflow))?;
-        // `owed <= deposit` is the stream invariant, so the headroom check below
-        // can only fire on a corrupt entry; the reserve checks are real guards —
-        // a proposed rate is unbounded until the rebalancing is priced.
-        let headroom = s
-            .deposit
-            .checked_sub(owed)
-            .ok_or_else(|| surface::reject(Branch::RateHeadroomUnderflow))?;
-        let adjustment = reserved
-            .checked_sub(headroom)
-            .ok_or_else(|| surface::reject(Branch::RateReserveOverflow))?;
-        let new_deposit = s
-            .deposit
-            .checked_add(adjustment)
-            .ok_or_else(|| surface::reject(Branch::RateReserveOverflow))?;
-        stream::validate_capacity(reserved, remaining as u64)?;
-        let new_segments = stream::segments_after_change(&env, &s, &segments, boundary, reserved)?;
-
-        if adjustment > 0 {
-            // A recipient accepting an increase takes funds from the sender, who
-            // has not signed this call — so their authorization is required too.
-            s.sender.require_auth();
-            pull(
-                &env,
-                &s.token,
-                &s.sender,
-                adjustment,
-                Branch::RateTopUpTransferFailed,
-            )?;
-        }
-
-        // Effects: install the schedule, then the deposit it sums to, then clear
-        // the offer. `withdrawn` never moves, so nothing already claimed is
-        // re-priced or re-claimable.
-        s.deposit = new_deposit;
-        stream::put_stream(&env, &s);
-        stream::put_rate_segments(&env, stream_id, &new_segments);
-        stream::remove_pending_rate_change(&env, stream_id);
-
-        #[cfg(test)]
-        cei_trace::record("event RateChangeAccepted");
-        RateChangeAccepted {
-            stream_id,
-            accepted_by: caller,
-            new_amount_per_second: pending.amount_per_second,
-            effective_from: boundary,
-            owed_at_change: owed,
-            reserved_at_new_rate: reserved,
-            adjustment,
-            deposit: new_deposit,
-        }
-        .publish(&env);
-
-        if adjustment < 0 {
-            let refund = -adjustment;
-            push(
-                &env,
-                &s.token,
-                &stream::muxed(&s.sender),
-                refund,
-                Branch::RateRefundFailed,
-            )?;
-        }
-
-        Ok(())
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Cancels a pending rate proposal. Only the address that created it"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " may cancel, and its authorization is required."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Cancellation is allowed after the acceptance window elapsed (it simply"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " clears the stale entry) and on a stream that has since been cancelled"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " or depleted, which is what lets a proposer clean up after the fact."
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " It emits no event: the proposal never changed the stream, and"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " `RateChangeProposed` remains the permanent record that one existed."
-    )]
-    pub fn cancel_rate_change(
-        env: Env,
-        caller: Address,
-        stream_id: u64,
-    ) -> Result<(), StreamError> {
-        Self::require_not_frozen(&env)?;
-        caller.require_auth();
-
-        let pending = stream::get_pending_rate_change(&env, stream_id)
-            .ok_or_else(|| surface::reject(Branch::NoPendingRateChange))?;
-        if caller != pending.proposed_by {
-            return Err(surface::reject(Branch::RateCancelNotProposer));
-        }
-        stream::remove_pending_rate_change(&env, stream_id);
-        Ok(())
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Read-only view of a stream's pending rate proposal, if any."
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Reading extends the proposal's storage TTL; unknown streams return"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = " `None`.")]
-    pub fn pending_rate_change(env: Env, stream_id: u64) -> Option<PendingRateChange> {
-        stream::get_pending_rate_change(&env, stream_id)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Read-only view of a stream's rate schedule. Empty means the stream"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " still accrues at its original rate over `[start_time, end_time)`: the"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " single-window formula, with no stored segment to consult."
-    )]
     pub fn rate_segments(env: Env, stream_id: u64) -> Vec<RateSegment> {
         stream::get_rate_segments(&env, stream_id)
     }
@@ -3852,27 +2342,6 @@ impl StreamingPayments {
         not(target_family = "wasm"),
         doc = " dispute on this stream: 5% of the deposit, multiplied by the number"
     )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " of disputes already raised on it, floored at one token unit."
-    )]
-    pub fn required_dispute_bond(env: Env, stream_id: u64) -> Result<i128, StreamError> {
-        let s = stream::get_stream(&env, stream_id)?;
-        dispute::required_bond(s.deposit, dispute::dispute_count(&env, stream_id))
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Read-only view of the accrued-but-unwithdrawn balance at the current"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " ledger time. Zero before `start_time` and for cancelled streams; the"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " full remainder at or after `end_time`."
-    )]
     pub fn available(env: Env, stream_id: u64) -> Result<i128, StreamError> {
         let s = stream::get_stream(&env, stream_id)?;
         if oracle::is_release_gated(&env, stream_id) {
@@ -3925,518 +2394,12 @@ impl StreamingPayments {
         stream::page_stream_ids(&env, &stream::DataKey::SenderStreams(sender), offset, limit)
     }
 
-    // ------------------------------------------------- scheduled intents ----
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Pre-authorizes the creation of one or more streams at a future time and"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = " escrows the up-front cost.")]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " `sender` must authorize this call (their signature over the invocation"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " is verified by the host). The contract escrows"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " `(deposit_amount + fee_budget) * occurrences` of `token`:"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " `deposit_amount` per occurrence funds the stream, and `fee_budget` per"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " occurrence is the reward paid to whichever keeper later executes it."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " * A **one-shot** intent is scheduled with `occurrences = 1` and"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "   `interval = 0`.")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " * A **recurring** intent is scheduled with `occurrences > 1` and a"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = "   strictly positive `interval` (seconds between occurrence starts). The"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = "   `i`-th occurrence's stream window is `[start_time + i*interval,"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "   end_time + i*interval)`.")]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Timing constraints: `execute_after <= start_time`, `now <= execute_after`"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " and `start_time` must be strictly in the future; `expires_at >"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " execute_after` bounds the execution window. The exact parameters are"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " committed into the intent's `params_hash`."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Returns the new intent id (monotonically increasing, starting at 1)."
-    )]
-    #[allow(clippy::too_many_arguments)] // the scheduling surface is intentionally explicit
-    pub fn schedule_stream(
-        env: Env,
-        sender: Address,
-        recipient: Address,
-        token: Address,
-        deposit_amount: i128,
-        start_time: u64,
-        end_time: u64,
-        cancelable: bool,
-        interval: u64,
-        occurrences: u32,
-        fee_budget: i128,
-        execute_after: u64,
-        expires_at: u64,
-    ) -> Result<u64, StreamError> {
-        sender.require_auth();
-
-        let total_escrow = schedule::validate_schedule(
-            &env,
-            deposit_amount,
-            start_time,
-            end_time,
-            interval,
-            occurrences,
-            fee_budget,
-            execute_after,
-            expires_at,
-        )?;
-
-        // Effects first (CEI): persist the exact authorized intent before the
-        // token call. If the transfer fails, Soroban rolls the whole invocation
-        // back, including these writes and the event.
-        let id = schedule::next_intent_id(&env);
-        let params_hash = schedule::params_hash(
-            &env,
-            &sender,
-            &recipient,
-            &token,
-            deposit_amount,
-            start_time,
-            end_time,
-            cancelable,
-            interval,
-            occurrences,
-            fee_budget,
-            execute_after,
-            expires_at,
-        );
-        let intent = ScheduledIntent {
-            id,
-            sender: sender.clone(),
-            recipient: recipient.clone(),
-            token: token.clone(),
-            deposit: deposit_amount,
-            start_time,
-            end_time,
-            cancelable,
-            interval,
-            occurrences_total: occurrences,
-            occurrences_remaining: occurrences,
-            fee_budget,
-            execute_after,
-            expires_at,
-            params_hash,
-            status: IntentStatus::Pending,
-        };
-        schedule::put_intent(&env, &intent);
-        schedule::index_intent(&env, &intent);
-
-        StreamScheduled {
-            intent_id: id,
-            sender: sender.clone(),
-            recipient,
-            token: token.clone(),
-            deposit: deposit_amount,
-            start_time,
-            end_time,
-            cancelable,
-            interval,
-            occurrences,
-            fee_budget,
-            execute_after,
-            expires_at,
-        }
-        .publish(&env);
-
-        // Interaction: pull the whole escrow (deposit + fee budget, for every
-        // occurrence) into the contract. Reentrant token code cannot observe an
-        // unregistered schedule or execute against an intent without state.
-        TokenClient::new(&env, &token).transfer_from(
-            &env.current_contract_address(),
-            &sender,
-            &env.current_contract_address(),
-            &total_escrow,
-        );
-
-        Ok(id)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Executes the next due occurrence of a scheduled intent, creating the"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " stream and paying `keeper` the escrowed per-occurrence fee."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " **Permissionless**: any address may call as `keeper`, but `keeper` must"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " authorize the call (so the fee cannot be front-run and redirected to a"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " copycat). The contract enforces that the intent is pending, is within its"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " `[execute_after, expires_at)` window for the next occurrence, and that"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " its stored parameters still match the scheduling commitment."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Execution is **once per occurrence**: each call decrements"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " `occurrences_remaining`, and a second call for an already-executed"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " occurrence (or a completed one-shot) reverts with"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " [`StreamError::IntentNotPending`]. Returns the created stream id."
-    )]
-    pub fn execute_scheduled(
-        env: Env,
-        intent_id: u64,
-        keeper: Address,
-    ) -> Result<u64, StreamError> {
-        keeper.require_auth();
-
-        let mut intent = schedule::get_intent(&env, intent_id)?;
-        if intent.status != IntentStatus::Pending {
-            return Err(surface::reject(Branch::IntentNotPending));
-        }
-
-        // Defensive: the stored parameters must still hash to the commitment
-        // recorded when the sender authorized the intent.
-        if schedule::intent_params_hash(&env, &intent) != intent.params_hash {
-            return Err(surface::reject(Branch::IntentParamsMismatch));
-        }
-
-        let now = env.ledger().timestamp();
-        if now >= intent.expires_at {
-            return Err(surface::reject(Branch::IntentExpired));
-        }
-        let index = intent.executed_count();
-        if now < intent.occurrence_due(index) {
-            return Err(surface::reject(Branch::IntentNotYetExecutable));
-        }
-
-        let (start_time, end_time) = intent.occurrence_window(index);
-
-        // Effects first (CEI): advance the intent before moving any tokens.
-        intent.occurrences_remaining = intent
-            .occurrences_remaining
-            .checked_sub(1)
-            .ok_or(StreamError::MathOverflow)?;
-        if intent.occurrences_remaining == 0 {
-            intent.status = IntentStatus::Executed;
-        }
-        schedule::put_intent(&env, &intent);
-
-        // The stream deposit is already escrowed; only bookkeeping is required.
-        let stream_id = Self::persist_new_stream(
-            &env,
-            intent.sender.clone(),
-            intent.recipient.clone(),
-            intent.token.clone(),
-            intent.deposit,
-            start_time,
-            end_time,
-            intent.cancelable,
-            false,
-            0,
-            0,
-        )?;
-
-        // Pay the keeper its escrowed fee for this occurrence.
-        let fee_paid = intent.fee_budget;
-        if fee_paid > 0 {
-            #[cfg(test)]
-            cei_trace::record("transfer keeper fee");
-            TokenClient::new(&env, &intent.token).transfer(
-                &env.current_contract_address(),
-                stream::muxed(&keeper),
-                &fee_paid,
-            );
-        }
-
-        #[cfg(test)]
-        cei_trace::record("event ScheduledStreamExecuted");
-        ScheduledStreamExecuted {
-            intent_id,
-            keeper,
-            stream_id,
-            occurrence_index: index,
-            occurrences_remaining: intent.occurrences_remaining,
-            fee_paid,
-        }
-        .publish(&env);
-
-        Ok(stream_id)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Cancels a pending scheduled intent and refunds the sender the escrow for"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = " every outstanding occurrence.")]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Only the intent's sender may cancel (their authorization is required),"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " and only **before the execution window opens** (`now < execute_after`)."
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Once the window is open, keepers may execute and cancellation is"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " disallowed ([`StreamError::IntentNotCancellable`]) to remove a"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " cancel/execute race that would otherwise burn keeper gas. After"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " `expires_at`, use [`StreamingPayments::reclaim_expired`] instead."
-    )]
-    pub fn cancel_scheduled(env: Env, sender: Address, intent_id: u64) -> Result<(), StreamError> {
-        sender.require_auth();
-
-        let mut intent = schedule::get_intent(&env, intent_id)?;
-        if intent.status != IntentStatus::Pending {
-            return Err(surface::reject(Branch::IntentNotPending));
-        }
-        if sender != intent.sender {
-            return Err(StreamError::NotAuthorized);
-        }
-
-        let now = env.ledger().timestamp();
-        if now >= intent.expires_at {
-            return Err(surface::reject(Branch::IntentExpired));
-        }
-        if now >= intent.execute_after {
-            return Err(surface::reject(Branch::IntentNotCancellable));
-        }
-
-        let refund = intent.remaining_escrow()?;
-
-        // Effects first (CEI).
-        intent.status = IntentStatus::Cancelled;
-        schedule::put_intent(&env, &intent);
-
-        if refund > 0 {
-            #[cfg(test)]
-            cei_trace::record("transfer scheduled refund");
-            TokenClient::new(&env, &intent.token).transfer(
-                &env.current_contract_address(),
-                stream::muxed(&intent.sender),
-                &refund,
-            );
-        }
-
-        #[cfg(test)]
-        cei_trace::record("event ScheduledIntentCancelled");
-        ScheduledIntentCancelled {
-            intent_id,
-            sender: intent.sender.clone(),
-            refund,
-        }
-        .publish(&env);
-
-        Ok(())
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Reclaims a pending intent that passed `expires_at` without being fully"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " executed, refunding the sender the escrow for every outstanding"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = " occurrence.")]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " **Permissionless**: anyone may trigger the refund (the funds always go"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " to the sender), so abandoned intents cannot lock capital indefinitely."
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Reverts with [`StreamError::IntentExpired`]-style semantics via"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " [`StreamError::IntentNotExpired`] if called too early, and with"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " [`StreamError::IntentNotPending`] if the intent is terminal."
-    )]
-    pub fn reclaim_expired(env: Env, intent_id: u64) -> Result<(), StreamError> {
-        let mut intent = schedule::get_intent(&env, intent_id)?;
-        if intent.status != IntentStatus::Pending {
-            return Err(surface::reject(Branch::IntentNotPending));
-        }
-        let now = env.ledger().timestamp();
-        if now < intent.expires_at {
-            return Err(surface::reject(Branch::IntentNotExpired));
-        }
-
-        let refund = intent.remaining_escrow()?;
-
-        // Effects first (CEI).
-        intent.status = IntentStatus::Expired;
-        schedule::put_intent(&env, &intent);
-
-        if refund > 0 {
-            #[cfg(test)]
-            cei_trace::record("transfer scheduled refund");
-            TokenClient::new(&env, &intent.token).transfer(
-                &env.current_contract_address(),
-                stream::muxed(&intent.sender),
-                &refund,
-            );
-        }
-
-        #[cfg(test)]
-        cei_trace::record("event ScheduledIntentExpired");
-        ScheduledIntentExpired {
-            intent_id,
-            sender: intent.sender.clone(),
-            refund,
-        }
-        .publish(&env);
-
-        Ok(())
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Read-only view of a scheduled intent's full state."
-    )]
-    pub fn get_intent(env: Env, intent_id: u64) -> Result<ScheduledIntent, StreamError> {
-        schedule::get_intent(&env, intent_id)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " A page of scheduled-intent ids created by `sender`, in creation order."
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Same pagination and advisory semantics as"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " [`StreamingPayments::sender_streams`]."
-    )]
-    pub fn sender_intents(env: Env, sender: Address, offset: u32, limit: u32) -> Vec<u64> {
-        stream::page_stream_ids(&env, &stream::DataKey::SenderIntents(sender), offset, limit)
-    }
-
     // ------------------------------------------------------------ treasury --
     //
     // The optional protocol-fee layer: configuration (governor-gated),
     // governance withdrawal, and the open verification reads. Design and
     // invariants live in `treasury.rs`; the decision table for fees vs.
     // cancel refunds is in `docs/ARCHITECTURE.md`.
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Sets the protocol fee rate (basis points on each new stream's"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " deposit, charged once at creation). Governor-only. Reverts with"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " [`StreamError::FeeRateTooHigh`] above [`MAX_FEE_BPS`] (the protocol"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " cap) and with [`StreamError::NotGovernor`] for any other caller."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Changes apply only to streams created afterwards: fees are a"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " property of the deposit boundary a stream actually crossed, never"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = " retroactively.")]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Once the governance signer set is bootstrapped this path closes and the"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " action must arrive as an executed proposal ([`StreamError::GovernanceTimelockRequired`])."
-    )]
-    pub fn set_fee_bps(env: Env, caller: Address, new_fee_bps: u32) -> Result<(), StreamError> {
-        treasury::require_governor(&env, &caller)?;
-        governance::require_direct_call(&env)?;
-        Self::apply_set_fee_bps(&env, new_fee_bps)
-    }
 
     /// The effect half of [`Self::set_fee_bps`], shared with the governance
     /// dispatcher so a timelocked proposal and a direct call cannot drift apart.
@@ -4451,32 +2414,6 @@ impl StreamingPayments {
         Ok(())
     }
 
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Nominates `new_governor` as the next treasury governor (governor-only,"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " step 1 of a two-step rotation). Two steps mean a typo'd address can"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " never irreversibly strand the treasury: only an address that can"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " prove control (`accept_governor`) ever becomes governor."
-    )]
-    pub fn nominate_governor(
-        env: Env,
-        caller: Address,
-        new_governor: Address,
-    ) -> Result<(), StreamError> {
-        treasury::require_governor(&env, &caller)?;
-        governance::require_direct_call(&env)?;
-        Self::apply_nominate_governor(&env, new_governor)
-    }
-
     fn apply_nominate_governor(env: &Env, new_governor: Address) -> Result<(), StreamError> {
         env.storage()
             .instance()
@@ -4487,35 +2424,21 @@ impl StreamingPayments {
         Ok(())
     }
 
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Completes a governor rotation (step 2): the nominated address proves"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " control by authorizing this call and becomes the governor. Reverts"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " with [`StreamError::NoPendingGovernor`] when nothing is pending and"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " [`StreamError::NotGovernor`] for a caller who is not the nominee."
-    )]
-    pub fn accept_governor(env: Env, caller: Address) -> Result<(), StreamError> {
+    /// The effect half of [`Self::accept_governor`], shared with the
+    /// admin dispatcher.
+    fn apply_accept_governor(env: &Env, actor: &Address) -> Result<(), StreamError> {
         let pending: Address = env
             .storage()
             .instance()
             .get(&stream::DataKey::PendingGovernor)
             .ok_or_else(|| surface::reject(Branch::AcceptGovernorNoPending))?;
-        if pending != caller {
+        if pending != *actor {
             return Err(surface::reject(Branch::AcceptGovernorNotNominee));
         }
-        caller.require_auth();
+        actor.require_auth();
         env.storage()
             .instance()
-            .set(&stream::DataKey::Governor, &caller);
+            .set(&stream::DataKey::Governor, actor);
         env.storage()
             .instance()
             .remove(&stream::DataKey::PendingGovernor);
@@ -4523,47 +2446,6 @@ impl StreamingPayments {
             .instance()
             .extend_ttl(stream::TTL_THRESHOLD_LEDGERS, stream::TTL_EXTEND_LEDGERS);
         Ok(())
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Withdraws accumulated protocol fees for `token` to `recipient`."
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Governor-only; bounded by fees collected minus fees already"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " withdrawn ([`StreamError::InsufficientTreasuryBalance`])."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Effects-interactions ordered: `FeeWithdrawn` is emitted and the"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " accounting persisted *before* the token transfer. A token-side failure"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " to pay out returns [`StreamError::TreasuryPayoutFailed`], rolling the"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " recorded withdrawal and the event back with it."
-    )]
-    pub fn withdraw_treasury(
-        env: Env,
-        caller: Address,
-        token: Address,
-        recipient: Address,
-        amount: i128,
-    ) -> Result<(), StreamError> {
-        treasury::require_governor(&env, &caller)?;
-        governance::require_direct_call(&env)?;
-        Self::apply_withdraw_treasury(&env, &caller, token, recipient, amount)
     }
 
     fn apply_withdraw_treasury(
@@ -4715,142 +2597,6 @@ impl StreamingPayments {
         next.saturating_sub(1)
     }
 
-    // ------------------------------------------------------- sponsorship ------
-    // Thin delegators onto the `sponsor` module, which holds the budget ledger,
-    // the replay/nonce bookkeeping, and the ed25519 inner-authorization checks.
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Registers (or reconfigures) a sponsor budget and its authorized operator"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = " (relayer) key. See [`sponsor`].")]
-    #[allow(clippy::too_many_arguments)] // mirrors sponsor::register_sponsor's surface
-    pub fn register_sponsor(
-        env: Env,
-        sponsor: Address,
-        token: Address,
-        per_period_limit: i128,
-        per_beneficiary_limit: i128,
-        window_seconds: u64,
-        operator_key: soroban_sdk::BytesN<32>,
-    ) -> Result<(), StreamError> {
-        sponsor::register_sponsor(
-            env,
-            sponsor,
-            token,
-            per_period_limit,
-            per_beneficiary_limit,
-            window_seconds,
-            operator_key,
-        )
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Pauses or resumes a sponsor's budget."
-    )]
-    pub fn set_sponsor_active(env: Env, sponsor: Address, active: bool) -> Result<(), StreamError> {
-        sponsor::set_sponsor_active(env, sponsor, active)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Rotates a sponsor's authorized operator (relayer) key."
-    )]
-    pub fn rotate_operator_key(
-        env: Env,
-        sponsor: Address,
-        new_operator_key: soroban_sdk::BytesN<32>,
-    ) -> Result<(), StreamError> {
-        sponsor::rotate_operator_key(env, sponsor, new_operator_key)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Binds (or rotates) a beneficiary's ed25519 consent key."
-    )]
-    pub fn enroll_beneficiary(
-        env: Env,
-        beneficiary: Address,
-        public_key: soroban_sdk::BytesN<32>,
-    ) -> Result<(), StreamError> {
-        sponsor::enroll_beneficiary(env, beneficiary, public_key)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Relays a beneficiary's withdrawal with a sponsor absorbing the gas. See"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " [`sponsor`] for the inner-authorization and budget semantics."
-    )]
-    #[allow(clippy::too_many_arguments)] // the full relay surface is the intended client API
-    pub fn sponsored_withdraw(
-        env: Env,
-        sponsor: Address,
-        beneficiary: Address,
-        stream_id: u64,
-        amount: i128,
-        nonce: u64,
-        deadline: u64,
-        operator_sig: soroban_sdk::BytesN<64>,
-        beneficiary_sig: soroban_sdk::BytesN<64>,
-    ) -> Result<(), StreamError> {
-        sponsor::sponsored_withdraw(
-            env,
-            sponsor,
-            beneficiary,
-            stream_id,
-            amount,
-            nonce,
-            deadline,
-            operator_sig,
-            beneficiary_sig,
-        )
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Reads a sponsor's budget configuration, if any."
-    )]
-    pub fn get_sponsor(env: Env, sponsor: Address) -> Option<sponsor::SponsorConfig> {
-        sponsor::get_config(&env, &sponsor)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Reads a beneficiary's enrolled consent key, if any."
-    )]
-    pub fn get_beneficiary_public_key(
-        env: Env,
-        beneficiary: Address,
-    ) -> Option<soroban_sdk::BytesN<32>> {
-        sponsor::get_beneficiary_key(&env, &beneficiary)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " The sponsor's current-window spend."
-    )]
-    pub fn sponsor_period_spend(env: Env, sponsor: Address) -> sponsor::PeriodSpend {
-        sponsor::get_period(&env, &sponsor::SponsorKey::SponsorPeriod(sponsor))
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " A beneficiary's spend within a sponsor's current window."
-    )]
-    pub fn beneficiary_spend(
-        env: Env,
-        sponsor: Address,
-        beneficiary: Address,
-    ) -> sponsor::PeriodSpend {
-        sponsor::get_period(
-            &env,
-            &sponsor::SponsorKey::BeneficiarySpend(sponsor, beneficiary),
-        )
-    }
     // ------------------------------------------------------------- policy --
     //
     // The optional asset allowlist and governance layer: restricts which assets
@@ -4866,154 +2612,10 @@ impl StreamingPayments {
         not(target_family = "wasm"),
         doc = " if called again. Admin authorization is required."
     )]
-    pub fn policy_init(env: Env, admin: Address) {
-        policy::init(&env, &admin);
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Queues an allowlist mutation (adding or removing `asset`) with a"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " timelock delay. Callable only by the current admin."
-    )]
-    pub fn policy_propose_asset(
-        env: Env,
-        asset: Address,
-        allowed: bool,
-    ) -> Result<(), StreamError> {
-        policy::propose_asset(&env, asset, allowed)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Executes a queued asset allowlist change after the timelock has elapsed."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Callable by anyone: once a change has been vetted by the admin and the"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " public timelock delay has expired, execution is permissionless so it"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " cannot be stalled or held hostage by an absent admin."
-    )]
-    pub fn policy_execute_asset(env: Env, asset: Address) -> Result<(), StreamError> {
-        policy::execute_asset(&env, asset)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Proposes a new admin for the two-step handoff (admin-only)."
-    )]
-    pub fn policy_propose_handoff(env: Env, new_admin: Address) -> Result<(), StreamError> {
-        policy::propose_handoff(&env, new_admin)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Accepts the pending admin handoff. Callable only by the proposed new"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " admin, consuming their authorization and clearing the proposal."
-    )]
-    pub fn policy_accept_handoff(env: Env) -> Result<(), StreamError> {
-        policy::accept_handoff(&env)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Cancels a pending admin handoff (admin-only)."
-    )]
-    pub fn policy_cancel_handoff(env: Env) -> Result<(), StreamError> {
-        policy::cancel_handoff(&env)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Returns the current policy admin, if initialized."
-    )]
-    pub fn policy_admin(env: Env) -> Option<Address> {
-        policy::admin(&env)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Returns the pending policy admin nominee, if any."
-    )]
-    pub fn policy_pending_admin(env: Env) -> Option<Address> {
-        policy::pending_admin(&env)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Returns the on-chain timelock delay in seconds."
-    )]
-    pub fn policy_timelock_delay(env: Env) -> u64 {
-        policy::timelock_delay(&env)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Sets the timelock delay in seconds (admin-only)."
-    )]
-    pub fn policy_set_timelock_delay(env: Env, delay: u64) -> Result<(), StreamError> {
-        policy::set_timelock_delay(&env, delay)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Read-only check whether `asset` is currently allowed for new streams."
-    )]
     pub fn policy_is_asset_allowed(env: Env, asset: Address) -> bool {
         policy::is_asset_allowed(&env, &asset)
     }
 
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Returns the queued allowlist change for `asset`, if any."
-    )]
-    pub fn policy_get_queued_asset(env: Env, asset: Address) -> Option<QueuedAssetChange> {
-        policy::get_queued_asset(&env, &asset)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Sets governance policy floors and ceilings for streams of `token`, or global default if `token` is None."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = " Governor-only.")]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Gated by the governance timelock once the signer set is bootstrapped: the"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " action then arrives as `GovernanceAction::SetStreamPolicy` on an executed"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = " proposal (see `governance.rs`).")]
-    pub fn set_stream_policy(
-        env: Env,
-        caller: Address,
-        token: Option<Address>,
-        policy: StreamPolicy,
-    ) -> Result<(), StreamError> {
-        Self::require_not_frozen(&env)?;
-        treasury::require_governor(&env, &caller)?;
-        governance::require_direct_call(&env)?;
-        policy::set_stream_policy(&env, token, policy)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Queries the effective stream policy for `token` (falling back to global policy if unset)."
-    )]
     pub fn get_stream_policy(env: Env, token: Option<Address>) -> Option<StreamPolicy> {
         policy::get_stream_policy(&env, token)
     }
@@ -5036,42 +2638,6 @@ impl StreamingPayments {
         stream::is_frozen(&env)
     }
 
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Sets the freeze state of the contract. Governor-only."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " When frozen, mutating stream entrypoints (create, withdraw, withdraw_max,"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " cancel, top_up) revert with [`StreamError::ContractFrozen`], but read views"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = " remain accessible.")]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Freezing stays immediate even after governance is bootstrapped: a"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " timelock that delays the break-glass is worse than no break-glass."
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " *Unfreezing* reopens the contract to activity, so it requires an executed"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = " proposal.")]
-    pub fn set_frozen(env: Env, caller: Address, frozen: bool) -> Result<(), StreamError> {
-        treasury::require_governor(&env, &caller)?;
-        if !frozen {
-            governance::require_direct_call(&env)?;
-        }
-        Self::apply_set_frozen(&env, &caller, frozen)
-    }
-
     fn apply_set_frozen(env: &Env, actor: &Address, frozen: bool) -> Result<(), StreamError> {
         stream::set_frozen(env, frozen);
 
@@ -5082,30 +2648,6 @@ impl StreamingPayments {
         .publish(env);
 
         Ok(())
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Proposes a Wasm bytecode upgrade with an enforced timelock delay. Governor-only."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " `delay_seconds` must be at least [`MIN_UPGRADE_DELAY_SECONDS`] (24 hours)."
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Overwrites any existing proposal."
-    )]
-    pub fn propose_upgrade(
-        env: Env,
-        caller: Address,
-        new_wasm_hash: BytesN<32>,
-        delay_seconds: u64,
-    ) -> Result<(), StreamError> {
-        treasury::require_governor(&env, &caller)?;
-        governance::require_direct_call(&env)?;
-        Self::apply_propose_upgrade(&env, &caller, new_wasm_hash, delay_seconds)
     }
 
     fn apply_propose_upgrade(
@@ -5138,54 +2680,20 @@ impl StreamingPayments {
         Ok(())
     }
 
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Cancels a pending upgrade proposal. Governor-only."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Reverts with [`StreamError::NoPendingUpgrade`] if no proposal is pending."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Like freezing, this is a risk-reducing action and so stays immediate: a"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " maliciously proposed upgrade must be cancellable the second it is seen,"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = " not two days later.")]
-    pub fn cancel_upgrade(env: Env, caller: Address) -> Result<(), StreamError> {
-        treasury::require_governor(&env, &caller)?;
-        let pending = stream::pending_upgrade(&env)
+    /// The effect half of [`Self::cancel_upgrade`], shared with the
+    /// admin dispatcher.
+    fn apply_cancel_upgrade(env: &Env, actor: &Address) -> Result<(), StreamError> {
+        let pending = stream::pending_upgrade(env)
             .ok_or_else(|| surface::reject(Branch::CancelUpgradeNoPending))?;
-        stream::remove_pending_upgrade(&env);
+        stream::remove_pending_upgrade(env);
 
         UpgradeCancelled {
             new_wasm_hash: pending.new_wasm_hash,
-            cancelled_by: caller,
+            cancelled_by: actor.clone(),
         }
-        .publish(&env);
+        .publish(env);
 
         Ok(())
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Executes a pending upgrade proposal once its timelock delay has elapsed. Governor-only."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Updates the contract executable via [`env.deployer().update_current_contract_wasm`]"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = " and clears the pending upgrade.")]
-    pub fn execute_upgrade(env: Env, caller: Address) -> Result<(), StreamError> {
-        treasury::require_governor(&env, &caller)?;
-        governance::require_direct_call(&env)?;
-        Self::apply_execute_upgrade(&env, &caller)
     }
 
     fn apply_execute_upgrade(env: &Env, actor: &Address) -> Result<(), StreamError> {
@@ -5251,7 +2759,7 @@ impl StreamingPayments {
         count: u32,
     ) -> Result<MigrationStatus, StreamError> {
         treasury::require_governor(&env, &caller)?;
-        governance::require_direct_call(&env)?;
+        Self::require_direct_call(&env)?;
         Self::migrate_batch(env, start_id, count)
     }
 
@@ -5493,45 +3001,6 @@ impl StreamingPayments {
         not(target_family = "wasm"),
         doc = " Authorized by the treasury governor."
     )]
-    pub fn set_oracle_config(
-        env: Env,
-        caller: Address,
-        publishers: Vec<Address>,
-        threshold: u32,
-        max_stale_seconds: u64,
-    ) -> Result<(), StreamError> {
-        Self::require_not_frozen(&env)?;
-        treasury::require_governor(&env, &caller)?;
-        governance::require_direct_call(&env)?;
-        Self::apply_set_oracle_config(&env, publishers, threshold, max_stale_seconds)
-    }
-
-    fn apply_set_oracle_config(
-        env: &Env,
-        publishers: Vec<Address>,
-        threshold: u32,
-        max_stale_seconds: u64,
-    ) -> Result<(), StreamError> {
-        oracle::set_oracle_config(env, publishers, threshold, max_stale_seconds)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Records an authorized external time feed report."
-    )]
-    pub fn submit_oracle_time(
-        env: Env,
-        publisher: Address,
-        timestamp: u64,
-    ) -> Result<(), StreamError> {
-        Self::require_not_frozen(&env)?;
-        oracle::submit_oracle_time(&env, publisher, timestamp)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Resolves reference timestamp for a given stream id and oracle flag."
-    )]
     pub fn resolve_time(env: Env, stream_id: u64, use_oracle: bool) -> ResolvedTime {
         oracle::resolve_stream_time(&env, stream_id, use_oracle)
     }
@@ -5552,232 +3021,870 @@ impl StreamingPayments {
         oracle::get_oracle_report(&env, publisher)
     }
 
-    // -------------------------------------------------------- governance ---
+    // ------------------------------------------------- admin dispatch ---
     //
-    // Issue #119: the two-key timelock that admin actions route through. The
-    // design and the security argument live in `governance.rs`; these are the
-    // surface.
+    // Issue #441: the admin surface moved to the `stream-admin` contract.
+    // The governance orchestration (propose/sign/veto/execute) lives there;
+    // this contract only exposes the privileged `admin_apply` entrypoint
+    // that applies a single executed-proposal action, plus the one-time
+    // `set_admin_contract` wiring step. The direct admin entry points below
+    // stay on this contract until their own move, but once the admin
+    // contract is wired `require_direct_call` closes them — the same
+    // timelock-takeover semantics as `governance_bootstrap` used to give.
+    //
+    // The `apply_*` helpers serve both the direct entry points and
+    // `admin_apply`, so a timelocked proposal and a direct call cannot
+    // drift apart.
 
     #[cfg_attr(
         not(target_family = "wasm"),
-        doc = " Establishes the governance signer set and its veto window. Governor-only,"
+        doc = " Applies one admin action on behalf of the admin contract."
     )]
     #[cfg_attr(
         not(target_family = "wasm"),
-        doc = " and one-time: after bootstrap the set can only change by executing a"
+        doc = " `admin` must be the wired `stream-admin` contract address;"
     )]
     #[cfg_attr(
         not(target_family = "wasm"),
-        doc = " `GovernanceAction::SetSigners` proposal, so no key can ever re-establish"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = " governance over an existing one.")]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Until this is called every admin entry point behaves exactly as it did"
+        doc = " `actor` is the address the executed proposal records as its"
     )]
     #[cfg_attr(
         not(target_family = "wasm"),
-        doc = " before the timelock existed, which makes adoption an explicit, auditable"
+        doc = " proposer (used for the audit trail in the `apply_*` helpers)."
     )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " act rather than a side effect of a wasm upgrade."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Reverts with [`StreamError::GovernanceDuplicateSigner`] when the set lists"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " the same address twice and [`StreamError::GovernanceSignersNotDistinct`]"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " when it holds fewer than two distinct keys — the invariant is two"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " *independent* signatures, not two slots."
-    )]
-    pub fn governance_bootstrap(
+    pub fn admin_apply(
         env: Env,
-        caller: Address,
-        signers: Vec<Address>,
-        veto_window: u64,
+        admin: Address,
+        actor: Address,
+        action: AdminAction,
     ) -> Result<(), StreamError> {
-        treasury::require_governor(&env, &caller)?;
-        governance::bootstrap(&env, &caller, &signers, veto_window)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Proposes an admin action for the timelock. Signer-only; returns the"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = " proposal id.")]
-    pub fn governance_propose(
-        env: Env,
-        caller: Address,
-        action: GovernanceAction,
-    ) -> Result<u64, StreamError> {
-        governance::propose(&env, &caller, &action)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Adds the caller's signature to a proposal. Reverts with"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " [`StreamError::GovernanceDuplicateSignature`] if they already signed."
-    )]
-    pub fn governance_sign(
-        env: Env,
-        caller: Address,
-        proposal_id: u64,
-    ) -> Result<u32, StreamError> {
-        governance::sign(&env, &caller, proposal_id)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Vetoes a proposal while its window is open. One signer is enough: vetoing"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " removes risk, so it should never be the action that requires a quorum."
-    )]
-    pub fn governance_veto(env: Env, caller: Address, proposal_id: u64) -> Result<(), StreamError> {
-        governance::veto(&env, &caller, proposal_id)
-    }
-
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Applies a matured, multiply-signed proposal."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Permissionless on purpose: a proposal that only a particular keyholder"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " can submit is one that keyholder can suppress. `executor` is recorded in"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " the audit trail but authorizes nothing — the authority is the two"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = " signatures on the proposal.")]
-    pub fn governance_execute(
-        env: Env,
-        executor: Address,
-        proposal_id: u64,
-    ) -> Result<(), StreamError> {
-        let record = governance::ready(&env, proposal_id)?;
-        // Effects before the action: the proposal is consumed first, so a
-        // dispatch that fails partway rolls the flag back with it and a
-        // successful one can never run twice.
-        governance::mark_executed(&env, &record);
-        // The proposer is always a signer, so they are the honest attribution
-        // for the legacy events the action emits (`FeeWithdrawn.governor`,
-        // `UpgradeProposed.proposer`, …). The full set of authorizing keys is on
-        // the `GovernanceActionExecuted` event.
-        let actor = record.proposed_by.clone();
-        Self::apply_governance_action(&env, &actor, &record.action)?;
-        governance::record_execution(&env, &record, &executor);
-        Ok(())
-    }
-
-    /// Dispatches an executed proposal's action through the same helper the
-    /// direct entry point uses, so the two paths cannot drift apart and the
-    /// legacy audit trail is preserved unchanged.
-    fn apply_governance_action(
-        env: &Env,
-        actor: &Address,
-        action: &GovernanceAction,
-    ) -> Result<(), StreamError> {
-        match action {
-            GovernanceAction::SetFeeBps(new_fee_bps) => Self::apply_set_fee_bps(env, *new_fee_bps),
-            GovernanceAction::SetStreamPolicy(token, new_policy) => {
-                policy::set_stream_policy(env, token.clone(), new_policy.clone())
+        // The admin contract is the only caller allowed to apply actions:
+        // it authenticates itself through the default `__check_auth`, which
+        // requires the caller to be the invoker of the call it initiated.
+        let wired = stream::admin_contract(&env)
+            .ok_or_else(|| surface::reject(Branch::AdminApplyNotAdmin))?;
+        if admin != wired {
+            return Err(surface::reject(Branch::AdminApplyNotAdmin));
+        }
+        admin.require_auth();
+        match &action {
+            AdminAction::SetFeeBps(new_fee_bps) => Self::apply_set_fee_bps(&env, *new_fee_bps),
+            AdminAction::SetStreamPolicy(token, new_policy) => {
+                policy::set_stream_policy(&env, token.clone(), new_policy.clone())
             }
-            GovernanceAction::SetFrozen(frozen) => Self::apply_set_frozen(env, actor, *frozen),
-            GovernanceAction::WithdrawTreasury(token, recipient, amount) => {
-                Self::apply_withdraw_treasury(env, actor, token.clone(), recipient.clone(), *amount)
-            }
-            GovernanceAction::NominateGovernor(next) => {
-                Self::apply_nominate_governor(env, next.clone())
-            }
-            GovernanceAction::ProposeUpgrade(new_wasm_hash, delay_seconds) => {
-                Self::apply_propose_upgrade(env, actor, new_wasm_hash.clone(), *delay_seconds)
-            }
-            GovernanceAction::ExecuteUpgrade => Self::apply_execute_upgrade(env, actor),
-            GovernanceAction::MigrateStorage(start_id, count) => {
-                Self::migrate_batch(env.clone(), *start_id, *count).map(|_| ())
-            }
-            GovernanceAction::SetOracleConfig(publishers, threshold, max_stale_seconds) => {
-                Self::apply_set_oracle_config(
-                    env,
-                    publishers.clone(),
-                    *threshold,
-                    *max_stale_seconds,
+            AdminAction::SetFrozen(frozen) => Self::apply_set_frozen(&env, &actor, *frozen),
+            AdminAction::WithdrawTreasury(token, recipient, amount) => {
+                Self::apply_withdraw_treasury(
+                    &env,
+                    &actor,
+                    token.clone(),
+                    recipient.clone(),
+                    *amount,
                 )
             }
-            GovernanceAction::SetSigners(candidate) => {
-                governance::apply_signer_set(env, candidate, actor)
+            AdminAction::NominateGovernor(next) => {
+                Self::apply_nominate_governor(&env, next.clone())
             }
-            GovernanceAction::SetVetoWindow(window) => {
-                governance::apply_veto_window(env, *window, actor)
+            AdminAction::ProposeUpgrade(new_wasm_hash, delay_seconds) => {
+                Self::apply_propose_upgrade(&env, &actor, new_wasm_hash.clone(), *delay_seconds)
             }
-            GovernanceAction::BeginMigrationExport => {
-                Self::apply_begin_migration_export(env, actor).map(|_| ())
+            AdminAction::ExecuteUpgrade => Self::apply_execute_upgrade(&env, &actor),
+            AdminAction::MigrateStorage(start_id, count) => {
+                Self::migrate_batch(env.clone(), *start_id, *count).map(|_| ())
             }
-            GovernanceAction::BeginMigrationImport(source) => {
-                Self::apply_begin_migration_import(env, actor, source).map(|_| ())
+            AdminAction::SetOracleConfig(publishers, threshold, max_stale_seconds) => {
+                oracle::set_oracle_config(&env, publishers.clone(), *threshold, *max_stale_seconds)
             }
+            AdminAction::BeginMigrationExport => {
+                Self::apply_begin_migration_export(&env, &actor).map(|_| ())
+            }
+            AdminAction::BeginMigrationImport(source) => {
+                Self::apply_begin_migration_import(&env, &actor, source).map(|_| ())
+            }
+            AdminAction::AcceptGovernor => Self::apply_accept_governor(&env, &actor),
+            AdminAction::CancelUpgrade => Self::apply_cancel_upgrade(&env, &actor),
         }
     }
 
     #[cfg_attr(
         not(target_family = "wasm"),
-        doc = " Whether the timelock has taken over the admin entry points."
+        doc = " Wires the `stream-admin` contract address onto this instance."
     )]
-    pub fn governance_is_initialized(env: Env) -> bool {
-        governance::is_initialized(&env)
-    }
-
-    #[cfg_attr(not(target_family = "wasm"), doc = " The current signer set.")]
-    pub fn governance_signers(env: Env) -> Vec<Address> {
-        governance::signers(&env)
-    }
-
     #[cfg_attr(
         not(target_family = "wasm"),
-        doc = " The configured veto window in seconds."
+        doc = " Governor-only and one-time: after wiring, the direct admin"
     )]
-    pub fn governance_veto_window(env: Env) -> u64 {
-        governance::veto_window(&env)
-    }
-
     #[cfg_attr(
         not(target_family = "wasm"),
-        doc = " Reads a proposal: its window, recorded signatures and terminal flags."
+        doc = " entry points are closed and admin actions must arrive as"
     )]
-    pub fn governance_proposal(env: Env, proposal_id: u64) -> Option<Proposal> {
-        governance::proposal(&env, proposal_id)
-    }
-
     #[cfg_attr(
         not(target_family = "wasm"),
-        doc = " The next proposal id, for clients that want to follow the queue."
+        doc = " executed proposals through `admin_apply`."
     )]
-    pub fn governance_proposal_count(env: Env) -> u64 {
+    pub fn set_admin_contract(
+        env: Env,
+        caller: Address,
+        admin: Address,
+    ) -> Result<(), StreamError> {
+        treasury::require_governor(&env, &caller)?;
+        if stream::is_admin_set(&env) {
+            return Err(surface::reject(Branch::GovernanceAlreadyInitialized));
+        }
+        // Pairing check (issue #441 review): the wiring is one-shot and
+        // irreversible, so refuse to wire an admin contract that was
+        // constructed for a different core or a different governor —
+        // a stale cached admin from another deployment must fail here,
+        // loudly, instead of bricking the admin surface. A contract
+        // that does not answer both views is not a stream-admin.
+        let paired_core = env.try_invoke_contract::<Address, InvokeError>(
+            &admin,
+            &Symbol::new(&env, "core_contract"),
+            Vec::new(&env),
+        );
+        let paired_governor = env.try_invoke_contract::<Address, InvokeError>(
+            &admin,
+            &Symbol::new(&env, "governor"),
+            Vec::new(&env),
+        );
+        match (paired_core, paired_governor) {
+            (Ok(Ok(core)), Ok(Ok(governor)))
+                if core == env.current_contract_address()
+                    && governor == treasury::governor(&env) => {}
+            _ => return Err(surface::reject(Branch::AdminApplyNotAdmin)),
+        }
         env.storage()
             .instance()
-            .get(&governance::GovernanceDataKey::ProposalCount)
-            .unwrap_or(0)
+            .set(&stream::DataKey::AdminContract, &admin);
+        Ok(())
+    }
+
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " Materializes one scheduled-intent occurrence as a stream. Only the"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " wired admin contract may call it (it authenticates itself via"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " `require_auth`). The escrow is already held by this contract; the"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " keeper fee is paid from it. Mirrors the `persist_new_stream` call"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " `execute_scheduled` used to make (no oracle, no fee)."
+    )]
+    #[allow(clippy::too_many_arguments)]
+    pub fn admin_persist_stream(
+        env: Env,
+        admin: Address,
+        sender: Address,
+        recipient: Address,
+        token: Address,
+        deposit: i128,
+        start_time: u64,
+        end_time: u64,
+        cancelable: bool,
+        keeper: Address,
+        fee_paid: i128,
+    ) -> Result<u64, StreamError> {
+        let wired = stream::admin_contract(&env)
+            .ok_or_else(|| surface::reject(Branch::AdminApplyNotAdmin))?;
+        if admin != wired {
+            return Err(surface::reject(Branch::AdminApplyNotAdmin));
+        }
+        admin.require_auth();
+        let stream_id = Self::persist_new_stream(
+            &env,
+            sender,
+            recipient,
+            token.clone(),
+            deposit,
+            start_time,
+            end_time,
+            cancelable,
+            false,
+            0,
+            0,
+        )?;
+        if fee_paid > 0 {
+            TokenClient::new(&env, &token).transfer(
+                &env.current_contract_address(),
+                stream::muxed(&keeper),
+                &fee_paid,
+            );
+        }
+        Ok(stream_id)
+    }
+
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " Sets the allowlist status of `asset` in this contract (the timelock"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " queue lives in the admin contract; this is the apply step, called by"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " the admin contract after a queued change matures). Only the wired"
+    )]
+    #[cfg_attr(not(target_family = "wasm"), doc = " admin contract may call it.")]
+    pub fn admin_policy_apply_asset(
+        env: Env,
+        admin: Address,
+        asset: Address,
+        allowed: bool,
+    ) -> Result<(), StreamError> {
+        let wired = stream::admin_contract(&env)
+            .ok_or_else(|| surface::reject(Branch::AdminApplyNotAdmin))?;
+        if admin != wired {
+            return Err(surface::reject(Branch::AdminApplyNotAdmin));
+        }
+        admin.require_auth();
+        policy::set_asset_allowed(&env, &asset, allowed);
+        Ok(())
+    }
+
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " Number of disputes ever raised on a stream (drives the escalating"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " bond). View on core state, used by the admin contract."
+    )]
+    pub fn dispute_count(env: Env, stream_id: u64) -> u32 {
+        dispute::dispute_count(&env, stream_id)
+    }
+
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " Raises a dispute on `stream_id`: pulls the `bond` from the recipient,"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " opens the `dispute` record and bumps the round count. Only the wired"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " admin contract may call it. The admin contract already validated the"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " stream is active, no dispute is open, and computed the bond; this"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " setter only applies the effects. Returns nothing; the admin contract"
+    )]
+    #[cfg_attr(not(target_family = "wasm"), doc = " emits `DisputeRaised`.")]
+    pub fn admin_dispute_raise(
+        env: Env,
+        admin: Address,
+        stream_id: u64,
+        bond: i128,
+        dispute: Dispute,
+    ) -> Result<(), StreamError> {
+        let wired = stream::admin_contract(&env)
+            .ok_or_else(|| surface::reject(Branch::AdminApplyNotAdmin))?;
+        if admin != wired {
+            return Err(surface::reject(Branch::AdminApplyNotAdmin));
+        }
+        admin.require_auth();
+        let s = stream::get_stream(&env, stream_id)?;
+        // Interaction: pull the bond from the recipient (a prior approval is
+        // required, like `create_stream`'s deposit pull).
+        TokenClient::new(&env, &s.token).transfer_from(
+            &env.current_contract_address(),
+            &s.recipient,
+            &env.current_contract_address(),
+            &bond,
+        );
+        // Effects: open the dispute and record the round (escalating bond).
+        dispute::put_dispute(&env, &dispute);
+        dispute::bump_dispute_count(&env, stream_id);
+        Ok(())
+    }
+
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " Resolves the open dispute on `stream_id` as `caller` (must be the"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " sender). Only the wired admin contract may call it. Returns the"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " resolved dispute; the admin contract emits `DisputeResolved` (the"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " `StreamCancelled` event, if the stream is unwound, is emitted here"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " because it is a core lifecycle event)."
+    )]
+    pub fn admin_dispute_resolve(
+        env: Env,
+        admin: Address,
+        caller: Address,
+        stream_id: u64,
+        accept: bool,
+    ) -> Result<Dispute, StreamError> {
+        let wired = stream::admin_contract(&env)
+            .ok_or_else(|| surface::reject(Branch::AdminApplyNotAdmin))?;
+        if admin != wired {
+            return Err(surface::reject(Branch::AdminApplyNotAdmin));
+        }
+        admin.require_auth();
+        let mut s = stream::get_stream(&env, stream_id)?;
+        let d = dispute::get_dispute(&env, stream_id)?;
+        if caller != s.sender {
+            return Err(surface::reject(Branch::ResolveCallerNotSender));
+        }
+        // Effects: close the dispute, then optionally unwind the stream.
+        dispute::delete_dispute(&env, stream_id);
+        let (recipient_settlement, sender_settlement) =
+            if accept && s.status == StreamStatus::Active {
+                let amounts = stream::cancel_amounts(&env, &s)?;
+                s.status = StreamStatus::Cancelled;
+                s.withdrawn = s
+                    .withdrawn
+                    .checked_add(amounts.0)
+                    .ok_or(StreamError::MathOverflow)?;
+                stream::put_stream(&env, &s);
+                StreamCancelled {
+                    stream_id,
+                    cancelled_by: caller.clone(),
+                    recipient_amount: amounts.0,
+                    sender_amount: amounts.1,
+                }
+                .publish(&env);
+                amounts
+            } else {
+                (0, 0)
+            };
+        // Reputation (#574): a resolved dispute is a scored outcome.
+        reputation::record_dispute_resolution(&env, &s, accept, env.ledger().timestamp());
+        // Interactions last (CEI): bond refund/slash plus settlement.
+        let token = TokenClient::new(&env, &s.token);
+        let bond_to_recipient = if accept { d.bond } else { 0 };
+        let bond_to_sender = if accept { 0 } else { d.bond };
+        if bond_to_recipient + recipient_settlement > 0 {
+            token.transfer(
+                &env.current_contract_address(),
+                stream::muxed(&s.recipient),
+                &(bond_to_recipient + recipient_settlement),
+            );
+        }
+        if bond_to_sender + sender_settlement > 0 {
+            token.transfer(
+                &env.current_contract_address(),
+                stream::muxed(&s.sender),
+                &(bond_to_sender + sender_settlement),
+            );
+        }
+        Ok(d)
+    }
+
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " Expires the open dispute on `stream_id` (timelock elapsed): deletes"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " the dispute record and splits the bond (sender gets `sender_share`,"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " recipient gets `recipient_share`). Only the wired admin contract may"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " call it. The admin contract already validated the timelock elapsed"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " and computed the shares; this setter only applies the effects."
+    )]
+    #[cfg_attr(not(target_family = "wasm"), doc = " Returns the expired dispute.")]
+    pub fn admin_dispute_expire(
+        env: Env,
+        admin: Address,
+        stream_id: u64,
+        sender_share: i128,
+        recipient_share: i128,
+    ) -> Result<Dispute, StreamError> {
+        let wired = stream::admin_contract(&env)
+            .ok_or_else(|| surface::reject(Branch::AdminApplyNotAdmin))?;
+        if admin != wired {
+            return Err(surface::reject(Branch::AdminApplyNotAdmin));
+        }
+        admin.require_auth();
+        let s = stream::get_stream(&env, stream_id)?;
+        let d = dispute::get_dispute(&env, stream_id)?;
+        // Effects: close the dispute; the stream entry was never touched.
+        dispute::delete_dispute(&env, stream_id);
+        // Interactions last (CEI).
+        let token = TokenClient::new(&env, &s.token);
+        if recipient_share > 0 {
+            token.transfer(
+                &env.current_contract_address(),
+                stream::muxed(&s.recipient),
+                &recipient_share,
+            );
+        }
+        if sender_share > 0 {
+            token.transfer(
+                &env.current_contract_address(),
+                stream::muxed(&s.sender),
+                &sender_share,
+            );
+        }
+        Ok(d)
+    }
+
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " Applies an accepted ownership transfer: moves the `role` on"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " `stream_id` to `new_owner` and re-points the discovery index. Only"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " the wired admin contract may call it (the proposal validation and"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " the proposer's authorization already happened in the admin contract)."
+    )]
+    pub fn admin_apply_ownership_transfer(
+        env: Env,
+        admin: Address,
+        stream_id: u64,
+        role: OwnershipRole,
+        new_owner: Address,
+    ) -> Result<(), StreamError> {
+        Self::require_not_frozen(&env)?;
+        let wired = stream::admin_contract(&env)
+            .ok_or_else(|| surface::reject(Branch::AdminApplyNotAdmin))?;
+        if admin != wired {
+            return Err(surface::reject(Branch::AdminApplyNotAdmin));
+        }
+        admin.require_auth();
+        let mut s = stream::get_stream(&env, stream_id)?;
+        let previous_owner = match role {
+            OwnershipRole::Sender => {
+                let prev = s.sender.clone();
+                s.sender = new_owner.clone();
+                prev
+            }
+            OwnershipRole::Recipient => {
+                let prev = s.recipient.clone();
+                s.recipient = new_owner.clone();
+                prev
+            }
+        };
+        stream::put_stream(&env, &s);
+        match role {
+            OwnershipRole::Sender => stream::index_sender(&env, &new_owner, stream_id),
+            OwnershipRole::Recipient => stream::index_recipient(&env, &new_owner, stream_id),
+        }
+        let _ = previous_owner;
+        Ok(())
+    }
+
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " Applies an accepted sender transfer: moves the sender role, re-points"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " the discovery index, pins the refund target and appends the hop to"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " the sender history. Only the wired admin contract may call it (the"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " proposal validation and the recipient's consent already happened in"
+    )]
+    #[cfg_attr(not(target_family = "wasm"), doc = " the admin contract).")]
+    pub fn admin_apply_sender_transfer(
+        env: Env,
+        admin: Address,
+        stream_id: u64,
+        pending: PendingSenderTransfer,
+    ) -> Result<(), StreamError> {
+        Self::require_not_frozen(&env)?;
+        let wired = stream::admin_contract(&env)
+            .ok_or_else(|| surface::reject(Branch::AdminApplyNotAdmin))?;
+        if admin != wired {
+            return Err(surface::reject(Branch::AdminApplyNotAdmin));
+        }
+        admin.require_auth();
+        let s = stream::get_stream(&env, stream_id)?;
+        stream::apply_sender_transfer(&env, &s, &pending)?;
+        Ok(())
+    }
+
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " Sets/clears the pending-transfer flag for `stream_id` (the admin"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " contract owns the proposals; the flag lets the sweep encumbrance"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " check see them without reading admin storage). Only the wired admin"
+    )]
+    #[cfg_attr(not(target_family = "wasm"), doc = " contract may call it.")]
+    pub fn admin_set_transfer_pending(
+        env: Env,
+        admin: Address,
+        stream_id: u64,
+        pending: bool,
+    ) -> Result<(), StreamError> {
+        let wired = stream::admin_contract(&env)
+            .ok_or_else(|| surface::reject(Branch::AdminApplyNotAdmin))?;
+        if admin != wired {
+            return Err(surface::reject(Branch::AdminApplyNotAdmin));
+        }
+        admin.require_auth();
+        stream::set_transfer_pending(&env, stream_id, pending);
+        Ok(())
+    }
+
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " Records an authorized external time feed report. Only the wired"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " admin contract may call it (the publisher's authorization happens in"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " the admin contract). The oracle state itself stays in core: the"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " withdraw hot path reads it via `is_release_gated`."
+    )]
+    pub fn admin_submit_oracle_time(
+        env: Env,
+        admin: Address,
+        publisher: Address,
+        timestamp: u64,
+    ) -> Result<(), StreamError> {
+        let wired = stream::admin_contract(&env)
+            .ok_or_else(|| surface::reject(Branch::AdminApplyNotAdmin))?;
+        if admin != wired {
+            return Err(surface::reject(Branch::AdminApplyNotAdmin));
+        }
+        admin.require_auth();
+        Self::require_not_frozen(&env)?;
+        oracle::submit_oracle_time(&env, publisher, timestamp)
+    }
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " window at the proposed rate, rebalancing the deposit atomically"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " (top-up pulled from the sender, or the freed remainder refunded)."
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " Only the wired admin contract may call it (the proposal lookup,"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " the counterparty check and the expiry check already happened in the"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " admin contract). Returns the settlement figures so the admin"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " contract can emit `RateChangeAccepted`."
+    )]
+    pub fn admin_apply_rate_change(
+        env: Env,
+        admin: Address,
+        caller: Address,
+        stream_id: u64,
+        pending: PendingRateChange,
+    ) -> Result<RateChangeResult, StreamError> {
+        Self::require_not_frozen(&env)?;
+        let wired = stream::admin_contract(&env)
+            .ok_or_else(|| surface::reject(Branch::AdminApplyNotAdmin))?;
+        if admin != wired {
+            return Err(surface::reject(Branch::AdminApplyNotAdmin));
+        }
+        admin.require_auth();
+        let mut s = stream::get_stream(&env, stream_id)?;
+        if s.status != StreamStatus::Active {
+            return Err(surface::reject(Branch::StreamNotActive));
+        }
+        // The recorded pair must still be exactly the stream's parties, in
+        // the same roles. A transfer of either role invalidates the offer
+        // rather than letting a change negotiated with an ex-party bind
+        // their successor's funds.
+        let still_negotiating = (caller == s.sender && pending.proposed_by == s.recipient)
+            || (caller == s.recipient && pending.proposed_by == s.sender);
+        if !still_negotiating {
+            return Err(surface::reject(Branch::RateAcceptStaleParties));
+        }
+        // The boundary is the stream's own clock (oracle-resolved like every
+        // other accrual read), clamped into the window.
+        let resolved = oracle::resolve_stream_time(&env, stream_id, s.uses_oracle());
+        let boundary = stream::accrual_now(&env, stream_id, resolved.timestamp).max(s.start_time);
+        if boundary >= s.end_time {
+            return Err(surface::reject(Branch::RateProposalWindowElapsed));
+        }
+        let remaining = (s.end_time - boundary) as i128;
+        policy::validate_rate_args(
+            policy::get_stream_policy(&env, Some(s.token.clone())).as_ref(),
+            pending.amount_per_second,
+        )?;
+        let segments = stream::get_rate_segments(&env, stream_id);
+        let owed = stream::streamed_amount_at_segments(&s, boundary, &segments)?;
+        // Exact by construction: the new segment's basis is its own window
+        // length, so `reserved` is what it streams, to the token.
+        let reserved = pending
+            .amount_per_second
+            .checked_mul(remaining)
+            .ok_or_else(|| surface::reject(Branch::RateReserveOverflow))?;
+        let headroom = s
+            .deposit
+            .checked_sub(owed)
+            .ok_or_else(|| surface::reject(Branch::RateHeadroomUnderflow))?;
+        let adjustment = reserved
+            .checked_sub(headroom)
+            .ok_or_else(|| surface::reject(Branch::RateReserveOverflow))?;
+        let new_deposit = s
+            .deposit
+            .checked_add(adjustment)
+            .ok_or_else(|| surface::reject(Branch::RateReserveOverflow))?;
+        stream::validate_capacity(reserved, remaining as u64)?;
+        let new_segments = stream::segments_after_change(&env, &s, &segments, boundary, reserved)?;
+        if adjustment > 0 {
+            // A recipient accepting an increase takes funds from the sender,
+            // who has not signed this call — so their authorization is
+            // required too.
+            s.sender.require_auth();
+            pull(
+                &env,
+                &s.token,
+                &s.sender,
+                adjustment,
+                Branch::RateTopUpTransferFailed,
+            )?;
+        }
+        // Effects: install the schedule, then the deposit it sums to, then
+        // clear the offer. `withdrawn` never moves, so nothing already
+        // claimed is re-priced or re-claimable.
+        s.deposit = new_deposit;
+        stream::put_stream(&env, &s);
+        stream::put_rate_segments(&env, stream_id, &new_segments);
+        if adjustment < 0 {
+            let refund = -adjustment;
+            push(
+                &env,
+                &s.token,
+                &stream::muxed(&s.sender),
+                refund,
+                Branch::RateRefundFailed,
+            )?;
+        }
+        Ok(RateChangeResult {
+            owed,
+            reserved,
+            adjustment,
+            deposit: new_deposit,
+            effective_from: boundary,
+        })
+    }
+
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " Refunds `amount` of `token` from this contract's escrow to"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " `recipient` (a scheduled-intent cancellation / expiry refund). Only"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " the wired admin contract may call it."
+    )]
+    pub fn admin_refund_intent(
+        env: Env,
+        admin: Address,
+        token: Address,
+        recipient: Address,
+        amount: i128,
+    ) -> Result<(), StreamError> {
+        let wired = stream::admin_contract(&env)
+            .ok_or_else(|| surface::reject(Branch::AdminApplyNotAdmin))?;
+        if admin != wired {
+            return Err(surface::reject(Branch::AdminApplyNotAdmin));
+        }
+        admin.require_auth();
+        if amount > 0 {
+            TokenClient::new(&env, &token).transfer(
+                &env.current_contract_address(),
+                stream::muxed(&recipient),
+                &amount,
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " Consumes a pre-split scheduled-intent record from core storage"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " and returns it to the wired admin contract for import (issue"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " #441 migration). Only the wired admin contract may call it."
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " The escrow stays in this contract; the record is deleted as it"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " is handed over, so an intent can be imported at most once and"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " only while it is still `Pending`."
+    )]
+    pub fn admin_consume_legacy_intent(
+        env: Env,
+        admin: Address,
+        intent_id: u64,
+    ) -> Result<ScheduledIntent, StreamError> {
+        let wired = stream::admin_contract(&env)
+            .ok_or_else(|| surface::reject(Branch::AdminApplyNotAdmin))?;
+        if admin != wired {
+            return Err(surface::reject(Branch::AdminApplyNotAdmin));
+        }
+        admin.require_auth();
+        let key = stream::DataKey::Intent(intent_id);
+        let intent: ScheduledIntent = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or_else(|| surface::reject(Branch::IntentNotFound))?;
+        if intent.status != IntentStatus::Pending {
+            return Err(surface::reject(Branch::IntentNotPending));
+        }
+        env.storage().persistent().remove(&key);
+        Ok(intent)
+    }
+
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " Pays `amount` of a stream's accrued balance to its recipient, on"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " behalf of a sponsor. Only the wired admin contract may call it (the"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " sponsor-side validation — config, keys, nonce, budget, signatures —"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " already happened in the admin contract). Mirrors the stream half of"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " the old `sponsored_withdraw`: the stream must be active, use the"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " expected token, and pay the expected recipient, and the amount must"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " not exceed the oracle-resolved available balance."
+    )]
+    pub fn admin_sponsored_withdraw(
+        env: Env,
+        admin: Address,
+        stream_id: u64,
+        token: Address,
+        recipient: Address,
+        amount: i128,
+    ) -> Result<(), StreamError> {
+        let wired = stream::admin_contract(&env)
+            .ok_or_else(|| surface::reject(Branch::AdminApplyNotAdmin))?;
+        if admin != wired {
+            return Err(surface::reject(Branch::AdminApplyNotAdmin));
+        }
+        admin.require_auth();
+        let mut s = stream::get_stream(&env, stream_id)?;
+        if s.status != StreamStatus::Active || s.token != token || recipient != s.recipient {
+            return Err(surface::reject(Branch::StreamNotActive));
+        }
+        if amount <= 0 {
+            return Err(surface::reject(Branch::SponsoredWithdrawAmountNonPositive));
+        }
+        let resolved = oracle::resolve_stream_time(&env, stream_id, s.uses_oracle());
+        let available = stream::available_amount_with_plan(&env, &s, resolved.timestamp)?;
+        if amount > available {
+            return Err(surface::reject(
+                Branch::SponsoredWithdrawAmountExceedsAvailable,
+            ));
+        }
+        s.withdrawn = s
+            .withdrawn
+            .checked_add(amount)
+            .ok_or_else(|| surface::reject(Branch::PayoutOverflow))?;
+        if s.withdrawn == s.deposit {
+            s.status = StreamStatus::Depleted;
+        }
+        stream::put_stream(&env, &s);
+        TokenClient::new(&env, &token).transfer(
+            &env.current_contract_address(),
+            stream::muxed(&s.recipient),
+            &amount,
+        );
+        Ok(())
+    }
+
+    /// Closes the direct admin path once the admin contract is wired.
+    /// Before wiring, the governor calls admin entry points directly
+    /// (the pre-timelock behavior); after wiring, admin actions must
+    /// arrive as executed proposals through `admin_apply`.
+    fn require_direct_call(env: &Env) -> Result<(), StreamError> {
+        if stream::is_admin_set(env) {
+            return Err(surface::reject(Branch::GovernanceTimelockRequired));
+        }
+        Ok(())
     }
 
     // ------------------------------------------- emergency state migration
@@ -5805,7 +3912,7 @@ impl StreamingPayments {
     )]
     #[cfg_attr(not(target_family = "wasm"), doc = " state. Returns the export nonce.")]
     pub fn migration_begin_export(env: Env, caller: Address) -> Result<u64, StreamError> {
-        if governance::is_initialized(&env) {
+        if stream::is_admin_set(&env) {
             return Err(surface::reject(Branch::GovernanceTimelockRequired));
         }
         treasury::require_governor(&env, &caller)?;
@@ -5912,7 +4019,7 @@ impl StreamingPayments {
         caller: Address,
         source: Address,
     ) -> Result<BytesN<32>, StreamError> {
-        if governance::is_initialized(&env) {
+        if stream::is_admin_set(&env) {
             return Err(surface::reject(Branch::GovernanceTimelockRequired));
         }
         treasury::require_governor(&env, &caller)?;
@@ -6024,29 +4131,133 @@ impl StreamingPayments {
     }
 
     // --------------------------------------------------- conditional streams
-    pub fn register_condition(
+    // `register_condition` / `attest_condition` live in the admin contract
+    // (issue #441). The admin validates the caller, the threshold, the
+    // timeout and the quorum against these views, then applies the effect
+    // through the setters below; the admin contract publishes the
+    // `ConditionRegistered` / `ConditionMet` / `ConditionExpired` events.
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " Applies a condition the admin contract validated: allocates a"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " condition id, stores the `Pending` condition and returns the id."
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " Only the wired admin contract may call this."
+    )]
+    pub fn admin_register_condition(
         env: Env,
-        caller: Address,
+        admin: Address,
         stream_id: u64,
         predicate: ConditionPredicate,
         publishers: Vec<Address>,
         threshold: u32,
         timeout: u64,
     ) -> Result<u64, StreamError> {
-        Self::require_not_frozen(&env)?;
-        oracle::register_condition(
-            &env, caller, stream_id, predicate, publishers, threshold, timeout,
-        )
+        let wired = stream::admin_contract(&env)
+            .ok_or_else(|| surface::reject(Branch::AdminApplyNotAdmin))?;
+        if admin != wired {
+            return Err(surface::reject(Branch::AdminApplyNotAdmin));
+        }
+        admin.require_auth();
+        // The stream must exist; caller, threshold and timeout were validated
+        // by the admin contract in this same invocation.
+        let _s = stream::get_stream(&env, stream_id)?;
+        if oracle::get_condition(&env, stream_id).is_some() {
+            return Err(surface::reject(Branch::ConditionAlreadyRegistered));
+        }
+        if timeout <= env.ledger().timestamp() {
+            return Err(surface::reject(Branch::ConditionExpired));
+        }
+        let condition_id = oracle::next_condition_id(&env);
+        let condition = StreamCondition {
+            condition_id,
+            stream_id,
+            predicate,
+            publishers,
+            threshold,
+            timeout,
+            status: ConditionStatus::Pending,
+        };
+        oracle::put_condition(&env, &condition);
+        Ok(condition_id)
     }
 
-    pub fn attest_condition(
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " Applies an attestation the admin contract validated: stores the"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " publisher's attestation and sets the condition status the admin"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " computed (`Pending`, `Met` or `Expired`). Only the wired admin"
+    )]
+    #[cfg_attr(not(target_family = "wasm"), doc = " contract may call this.")]
+    pub fn admin_record_attestation(
         env: Env,
-        publisher: Address,
+        admin: Address,
         stream_id: u64,
+        publisher: Address,
         attestation: ConditionPredicate,
+        new_status: ConditionStatus,
     ) -> Result<(), StreamError> {
-        Self::require_not_frozen(&env)?;
-        oracle::attest_condition(&env, publisher, stream_id, attestation)
+        let wired = stream::admin_contract(&env)
+            .ok_or_else(|| surface::reject(Branch::AdminApplyNotAdmin))?;
+        if admin != wired {
+            return Err(surface::reject(Branch::AdminApplyNotAdmin));
+        }
+        admin.require_auth();
+        let mut condition = oracle::get_condition(&env, stream_id)
+            .ok_or_else(|| surface::reject(Branch::ConditionNotFound))?;
+        oracle::put_attestation(&env, stream_id, &publisher, &attestation);
+        condition.status = new_status;
+        oracle::put_condition(&env, &condition);
+        Ok(())
+    }
+
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " Marks a stream's condition `Expired` (its timeout passed while an"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " attestation was attempted). Only the wired admin contract may call"
+    )]
+    #[cfg_attr(not(target_family = "wasm"), doc = " this.")]
+    pub fn admin_expire_condition(
+        env: Env,
+        admin: Address,
+        stream_id: u64,
+    ) -> Result<(), StreamError> {
+        let wired = stream::admin_contract(&env)
+            .ok_or_else(|| surface::reject(Branch::AdminApplyNotAdmin))?;
+        if admin != wired {
+            return Err(surface::reject(Branch::AdminApplyNotAdmin));
+        }
+        admin.require_auth();
+        let mut condition = oracle::get_condition(&env, stream_id)
+            .ok_or_else(|| surface::reject(Branch::ConditionNotFound))?;
+        condition.status = ConditionStatus::Expired;
+        oracle::put_condition(&env, &condition);
+        Ok(())
+    }
+
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " One publisher's attestation for a stream's condition, if recorded."
+    )]
+    pub fn get_condition_attestation(
+        env: Env,
+        stream_id: u64,
+        publisher: Address,
+    ) -> Option<ConditionAttestation> {
+        oracle::get_condition_attestation(&env, stream_id, publisher)
     }
 
     pub fn get_condition(env: Env, stream_id: u64) -> Option<StreamCondition> {
@@ -6224,207 +4435,168 @@ impl StreamingPayments {
             .is_ok_and(|s| dust::sweep_blocker(&env, &s, env.ledger().timestamp()).is_none())
     }
 
+    // ------------------------------------------------------------ stream lineage
+    // `split_stream` / `merge_streams` live in the admin contract
+    // (issue #441). The admin reads the stream through `lineage_input`,
+    // plans the split/merge with the lineage math (now in stream-admin),
+    // authorizes the caller, then applies the effect through the setters
+    // below; the admin contract publishes the `SplitStream` / `MergeStream`
+    // events.
     #[cfg_attr(
         not(target_family = "wasm"),
-        doc = " Splits an active stream into two children without moving tokens."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Only the recipient can call this (their authorization is required). At the"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " split boundary `b` (now, or the stream's start if it has not started) the"
+        doc = " Everything the admin contract needs to plan a split or a merge of"
     )]
     #[cfg_attr(
         not(target_family = "wasm"),
-        doc = " parent's history, meaning what it accrued before `b` and its cumulative"
+        doc = " one stream: the stream, its rate schedule, the oracle-resolved"
     )]
     #[cfg_attr(
         not(target_family = "wasm"),
-        doc = " `withdrawn`, moves to the first child, and the unaccrued remainder is"
+        doc = " boundary (clamped to the stream's start) and the next stream id."
     )]
     #[cfg_attr(
         not(target_family = "wasm"),
-        doc = " divided: `first_remaining` streams on the first child over"
+        doc = " Refuses anything that is not a plain, active, unencumbered stream."
     )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " `[b, first_end_time)` and the rest on the second over `[b, second_end_time)`."
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Both children keep the parent's `start_time`, parties, token, cancelability"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " and clock, and inherit its refund target. The parent becomes `Cancelled`"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " with no payout. Returns `[first_child_id, second_child_id]`."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Neither child may end before the parent does, so the recipient alone can"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " never accelerate the sender's payout. Value conservation"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " (`deposit == withdrawn + claimable + refundable`, per stream and summed"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " across the operation) is checked in-crate before anything is written."
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Encumbered streams (paused, disputed, hook-bound, release-gated, with an"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " outstanding advance or a pending proposal) are refused with"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " [`StreamError::StreamEncumbered`]."
-    )]
-    pub fn split_stream(
-        env: Env,
-        stream_id: u64,
-        first_remaining: i128,
-        first_end_time: u64,
-        second_end_time: u64,
-    ) -> Result<Vec<u64>, StreamError> {
-        Self::require_not_frozen(&env)?;
-        let parent = Self::lineage_input(&env, stream_id)?;
-        parent.stream.recipient.require_auth();
-
-        let boundary = Self::lineage_boundary(&env, &[&parent.stream]);
-        let first_id = stream::peek_stream_id(&env);
-        let second_id = first_id.checked_add(1).ok_or(StreamError::MathOverflow)?;
-        let (first, second) = lineage::plan_split(
-            &env,
-            &parent,
-            boundary,
-            first_id,
-            first_remaining,
-            first_end_time,
-            second_id,
-            second_end_time,
-        )?;
-        let claimable = lineage::breakdown_at(&first.stream, &first.segments, boundary)?.claimable;
-        let second_remaining = second.stream.deposit;
-
-        // Effects only: no token moves in a split.
-        stream::reserve_stream_ids(&env, 2)?;
-        Self::retire_lineage_parent(&env, &parent.stream);
-        Self::persist_lineage_child(&env, &first, &parent.stream);
-        Self::persist_lineage_child(&env, &second, &parent.stream);
-        lineage::record_lineage(&env, &[stream_id], &[first_id, second_id]);
-
-        #[cfg(test)]
-        cei_trace::record("event SplitStream");
-        SplitStream {
-            parent_id: stream_id,
-            first_child_id: first_id,
-            second_child_id: second_id,
-            split_at: boundary,
-            first_remaining,
-            second_remaining,
-            first_end_time,
-            second_end_time,
-            claimable,
-            withdrawn: parent.stream.withdrawn,
+    pub fn lineage_input(env: Env, stream_id: u64) -> Result<LineageInput, StreamError> {
+        if hooks::is_stream_locked(&env, stream_id) {
+            return Err(surface::reject(Branch::HookReentrancyBlocked));
         }
-        .publish(&env);
+        let s = stream::get_stream(&env, stream_id)?;
+        if s.status != StreamStatus::Active {
+            return Err(surface::reject(Branch::StreamNotActive));
+        }
+        let encumbered = stream::get_paused_at(&env, stream_id).is_some()
+            || dispute::get_dispute_opt(&env, stream_id).is_some()
+            || stream::is_transfer_pending(&env, stream_id)
+            || receivables::get_advance(&env, stream_id).is_some_and(|a| a.repaid < a.total_owed)
+            || oracle::is_release_gated(&env, stream_id)
+            || [
+                HookEventClass::Withdraw,
+                HookEventClass::Cancel,
+                HookEventClass::Complete,
+            ]
+            .into_iter()
+            .any(|class| hooks::get_hook(&env, stream_id, class).is_some());
+        if encumbered {
+            return Err(surface::reject(Branch::LineageStreamEncumbered));
+        }
+        let segments = stream::get_rate_segments(&env, stream_id);
+        let resolved = oracle::resolve_stream_time(&env, stream_id, s.uses_oracle()).timestamp;
+        let resolved_now = resolved.max(s.start_time);
+        let next_stream_id = stream::peek_stream_id(&env);
+        Ok(LineageInput {
+            stream: s,
+            segments,
+            resolved_now,
+            next_stream_id,
+        })
+    }
+
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " Applies a split the admin contract planned: reserves two stream ids,"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " retires the parent (`Cancelled`, no payout) and persists the two"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " children with the reserved ids (the ids carried in the children are"
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " ignored on apply). Returns `[first_child_id, second_child_id]`."
+    )]
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        doc = " Only the wired admin contract may call this."
+    )]
+    pub fn admin_apply_lineage_split(
+        env: Env,
+        admin: Address,
+        parent_id: u64,
+        first: LineageChild,
+        second: LineageChild,
+    ) -> Result<Vec<u64>, StreamError> {
+        let wired = stream::admin_contract(&env)
+            .ok_or_else(|| surface::reject(Branch::AdminApplyNotAdmin))?;
+        if admin != wired {
+            return Err(surface::reject(Branch::AdminApplyNotAdmin));
+        }
+        admin.require_auth();
+        let parent = stream::get_stream(&env, parent_id)?;
+        if parent.status != StreamStatus::Active {
+            return Err(surface::reject(Branch::StreamNotActive));
+        }
+        let first_id = stream::reserve_stream_ids(&env, 2)?;
+        let second_id = first_id.checked_add(1).ok_or(StreamError::MathOverflow)?;
+        let mut first_stream = first.stream;
+        first_stream.id = first_id;
+        let mut second_stream = second.stream;
+        second_stream.id = second_id;
+        let first = lineage::Planned {
+            stream: first_stream,
+            segments: first.segments,
+        };
+        let second = lineage::Planned {
+            stream: second_stream,
+            segments: second.segments,
+        };
+        Self::retire_lineage_parent(&env, &parent);
+        Self::persist_lineage_child(&env, &first, &parent);
+        Self::persist_lineage_child(&env, &second, &parent);
+        lineage::record_lineage(&env, &[parent_id], &[first_id, second_id]);
         Ok(soroban_sdk::vec![&env, first_id, second_id])
     }
 
     #[cfg_attr(
         not(target_family = "wasm"),
-        doc = " Merges two active streams with the same sender, recipient, token,"
+        doc = " Applies a merge the admin contract planned: reserves one stream id,"
     )]
     #[cfg_attr(
         not(target_family = "wasm"),
-        doc = " cancelability, clock and refund target into one new stream, without moving"
+        doc = " retires both parents (`Cancelled`, no payout) and persists the merged"
     )]
     #[cfg_attr(
         not(target_family = "wasm"),
-        doc = " tokens. Both the sender and the recipient must authorize it."
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = "")]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " At the boundary `b` (now, or the later start if either has not started)"
+        doc = " child with the reserved id (the id carried in the child is ignored on"
     )]
     #[cfg_attr(
         not(target_family = "wasm"),
-        doc = " both histories and the sum of both `withdrawn` move to the merged stream,"
+        doc = " apply). Returns the merged stream id. Only the wired admin contract"
     )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " which starts at the earlier start and ends at the earlier end. Both"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " remainders stream over `[b, end_time)`: the summed rate, plus the longer"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " stream's surplus re-allocated into the shared window, never truncated."
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Both parents become `Cancelled` with no payout. Returns the merged id."
-    )]
-    pub fn merge_streams(env: Env, first_id: u64, second_id: u64) -> Result<u64, StreamError> {
-        Self::require_not_frozen(&env)?;
-        if first_id == second_id {
-            return Err(surface::reject(Branch::MergeSameStream));
+    #[cfg_attr(not(target_family = "wasm"), doc = " may call this.")]
+    pub fn admin_apply_lineage_merge(
+        env: Env,
+        admin: Address,
+        first_id: u64,
+        second_id: u64,
+        merged: LineageChild,
+    ) -> Result<u64, StreamError> {
+        let wired = stream::admin_contract(&env)
+            .ok_or_else(|| surface::reject(Branch::AdminApplyNotAdmin))?;
+        if admin != wired {
+            return Err(surface::reject(Branch::AdminApplyNotAdmin));
         }
-        let first = Self::lineage_input(&env, first_id)?;
-        let second = Self::lineage_input(&env, second_id)?;
-        if !lineage::mergeable(&first.stream, &second.stream)
-            || stream::refund_target(&env, &first.stream)
-                != stream::refund_target(&env, &second.stream)
-        {
-            return Err(surface::reject(Branch::MergeIncompatible));
+        admin.require_auth();
+        let first = stream::get_stream(&env, first_id)?;
+        let second = stream::get_stream(&env, second_id)?;
+        if first.status != StreamStatus::Active || second.status != StreamStatus::Active {
+            return Err(surface::reject(Branch::StreamNotActive));
         }
-        first.stream.sender.require_auth();
-        first.stream.recipient.require_auth();
-
-        let boundary = Self::lineage_boundary(&env, &[&first.stream, &second.stream]);
-        let merged_id = stream::peek_stream_id(&env);
-        let merged = lineage::plan_merge(&env, &first, &second, boundary, merged_id)?;
-        let claimable =
-            lineage::breakdown_at(&merged.stream, &merged.segments, boundary)?.claimable;
-
-        // Effects only: no token moves in a merge.
-        stream::reserve_stream_ids(&env, 1)?;
-        Self::retire_lineage_parent(&env, &first.stream);
-        Self::retire_lineage_parent(&env, &second.stream);
-        Self::persist_lineage_child(&env, &merged, &first.stream);
+        let merged_id = stream::reserve_stream_ids(&env, 1)?;
+        let mut merged_stream = merged.stream;
+        merged_stream.id = merged_id;
+        let merged = lineage::Planned {
+            stream: merged_stream,
+            segments: merged.segments,
+        };
+        Self::retire_lineage_parent(&env, &first);
+        Self::retire_lineage_parent(&env, &second);
+        Self::persist_lineage_child(&env, &merged, &first);
         lineage::record_lineage(&env, &[first_id, second_id], &[merged_id]);
-
-        #[cfg(test)]
-        cei_trace::record("event MergeStream");
-        MergeStream {
-            child_id: merged_id,
-            first_parent_id: first_id,
-            second_parent_id: second_id,
-            merged_at: boundary,
-            remaining: merged.stream.deposit - merged.stream.withdrawn - claimable,
-            end_time: merged.stream.end_time,
-            claimable,
-            withdrawn: merged.stream.withdrawn,
-        }
-        .publish(&env);
         Ok(merged_id)
     }
 
@@ -6434,51 +4606,6 @@ impl StreamingPayments {
     )]
     pub fn split_merge_lineage(env: Env, stream_id: u64) -> Option<StreamLineage> {
         lineage::get_lineage(&env, stream_id)
-    }
-
-    /// Loads a stream for a lineage operation and refuses anything that is not
-    /// a plain, active stream.
-    fn lineage_input(env: &Env, stream_id: u64) -> Result<lineage::Planned, StreamError> {
-        if hooks::is_stream_locked(env, stream_id) {
-            return Err(surface::reject(Branch::HookReentrancyBlocked));
-        }
-        let s = stream::get_stream(env, stream_id)?;
-        if s.status != StreamStatus::Active {
-            return Err(surface::reject(Branch::StreamNotActive));
-        }
-        let encumbered = stream::get_paused_at(env, stream_id).is_some()
-            || dispute::get_dispute_opt(env, stream_id).is_some()
-            || stream::get_pending_rate_change(env, stream_id).is_some()
-            || stream::get_pending_ownership(env, stream_id).is_some()
-            || stream::get_pending_sender_transfer(env, stream_id).is_some()
-            || receivables::get_advance(env, stream_id).is_some_and(|a| a.repaid < a.total_owed)
-            || oracle::is_release_gated(env, stream_id)
-            || [
-                HookEventClass::Withdraw,
-                HookEventClass::Cancel,
-                HookEventClass::Complete,
-            ]
-            .into_iter()
-            .any(|class| hooks::get_hook(env, stream_id, class).is_some());
-        if encumbered {
-            return Err(surface::reject(Branch::LineageStreamEncumbered));
-        }
-        let segments = stream::get_rate_segments(env, stream_id);
-        Ok(lineage::Planned {
-            stream: s,
-            segments,
-        })
-    }
-
-    /// The timestamp a lineage operation is evaluated at: the resolved clock,
-    /// moved up to the latest input start so nothing streams early.
-    fn lineage_boundary(env: &Env, inputs: &[&Stream]) -> u64 {
-        let mut boundary = 0;
-        for s in inputs {
-            let now = oracle::resolve_stream_time(env, s.id, s.uses_oracle()).timestamp;
-            boundary = boundary.max(now).max(s.start_time);
-        }
-        boundary
     }
 
     /// Ends a parent: `Cancelled`, with no payout (its value moved to children).

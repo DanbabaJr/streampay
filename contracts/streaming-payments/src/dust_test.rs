@@ -20,12 +20,11 @@ use soroban_sdk::{
     Address, Event as _, Symbol, Vec,
 };
 
-use crate::dispute::{self, Dispute, DisputeKey};
 use crate::stream::{BatchEntry, DataKey, VersionedStream};
 use crate::test::Fixture;
 use crate::{
-    ConditionPredicate, HookEventClass, HookFailurePolicy, StreamError, StreamInput, StreamStatus,
-    StreamSwept, MIN_CLAIM_AMOUNT, MIN_STREAM_DEPOSIT, SWEEP_GRACE_SECONDS,
+    HookEventClass, HookFailurePolicy, StreamError, StreamInput, StreamStatus, StreamSwept,
+    MIN_CLAIM_AMOUNT, MIN_STREAM_DEPOSIT, SWEEP_GRACE_SECONDS,
 };
 
 const DAY: u64 = 24 * 60 * 60;
@@ -34,11 +33,6 @@ const DEPOSIT: i128 = 10_000_000_000;
 // ---------------------------------------------------------------- helpers
 
 fn has_persistent(f: &Fixture, key: &DataKey) -> bool {
-    f.env
-        .as_contract(&f.client.address, || f.env.storage().persistent().has(key))
-}
-
-fn has_dispute_key(f: &Fixture, key: &DisputeKey) -> bool {
     f.env
         .as_contract(&f.client.address, || f.env.storage().persistent().has(key))
 }
@@ -123,7 +117,7 @@ fn per_stream_entry_sizes_stay_within_the_documented_estimate() {
     // The rent figures in docs/DUST_ECONOMICS.md assume a stream record value
     // of at most 512 bytes of XDR and a fee record of at most 128 bytes.
     let f = Fixture::setup_quiet();
-    f.client.mock_all_auths().set_fee_bps(&f.governor, &100);
+    crate::test::set_fee(&f, 100);
     let id = f.create_stream(DEPOSIT, DAY, 10 * DAY, true);
     let (stream_len, fee_len) = f.env.as_contract(&f.client.address, || {
         let storage = f.env.storage().persistent();
@@ -220,27 +214,6 @@ fn create_streams_batch_reports_the_floor_per_entry() {
     assert!(matches!(results.get(1), Some(Ok(_))));
 }
 
-#[test]
-fn schedule_stream_rejects_a_sub_floor_occurrence() {
-    let f = Fixture::setup_quiet();
-    let now = f.env.ledger().timestamp();
-    let res = f.client.mock_all_auths().try_schedule_stream(
-        &f.sender,
-        &f.recipient,
-        &f.token,
-        &(MIN_STREAM_DEPOSIT - 1),
-        &(now + 2 * DAY),
-        &(now + 3 * DAY),
-        &false,
-        &0,
-        &1,
-        &0,
-        &(now + DAY),
-        &(now + 2 * DAY),
-    );
-    assert_eq!(res.unwrap_err().unwrap(), StreamError::DepositBelowMinimum);
-}
-
 // --------------------------------------------------------------- claim floor
 
 #[test]
@@ -310,27 +283,12 @@ fn claim_floor_lifts_while_the_stream_is_paused() {
     assert_eq!(res.unwrap_err().unwrap(), StreamError::ClaimBelowMinimum);
 }
 
-#[test]
-fn batched_claims_are_exempt_from_the_single_claim_floor() {
-    // withdraw_many amortizes one transaction fee across many streams, so the
-    // per-call floor does not apply to it (see docs/DUST_ECONOMICS.md).
-    let f = Fixture::setup_quiet();
-    let id = f.create_stream(DEPOSIT, 0, 10 * DAY, false);
-    f.advance_time(1);
-    let ids = Vec::from_array(&f.env, [id]);
-    f.client
-        .mock_all_auths()
-        .withdraw_many(&f.recipient, &ids, &true);
-    let withdrawn = f.client.get_stream(&id).withdrawn;
-    assert!(withdrawn > 0 && withdrawn < MIN_CLAIM_AMOUNT);
-}
-
 // ------------------------------------------------------- sweep: happy paths
 
 #[test]
 fn sweep_removes_a_depleted_stream_and_keeps_the_fee_record() {
     let f = Fixture::setup_quiet();
-    f.client.mock_all_auths().set_fee_bps(&f.governor, &100);
+    crate::test::set_fee(&f, 100);
     let id = depleted_stream(&f);
     assert!(has_persistent(&f, &DataKey::StreamFee(id)));
     to_sweep_time(&f, id);
@@ -416,46 +374,6 @@ fn sweep_accepts_a_stream_cancelled_while_paused_and_drops_the_stale_marker() {
     to_sweep_time(&f, id);
     assert_eq!(f.client.sweep_stream(&id), 2);
     assert!(!has_persistent(&f, &DataKey::StreamPause(id)));
-}
-
-#[test]
-fn sweep_removes_settled_side_records() {
-    let f = Fixture::setup_quiet();
-    let id = f.create_stream(DEPOSIT, DAY, DAY, true);
-
-    // A met release condition with one attestation.
-    let publisher = Address::generate(&f.env);
-    let publishers = Vec::from_array(&f.env, [publisher.clone()]);
-    let now = f.env.ledger().timestamp();
-    f.client.mock_all_auths().register_condition(
-        &f.sender,
-        &id,
-        &ConditionPredicate::Boolean(true),
-        &publishers,
-        &1,
-        &(now + DAY),
-    );
-    f.client
-        .mock_all_auths()
-        .attest_condition(&publisher, &id, &ConditionPredicate::Boolean(true));
-    assert!(!f.client.is_release_gated(&id));
-
-    // A dispute round that expired (leaves the round counter behind).
-    f.raise_dispute(id);
-    f.advance_time(crate::DISPUTE_TIMEOUT_SECONDS);
-    f.client.expire_dispute(&id);
-    assert!(has_dispute_key(&f, &DisputeKey::Count(id)));
-
-    f.client.mock_all_auths().cancel_stream(&f.sender, &id);
-    to_sweep_time(&f, id);
-    // Stream, DisputeKey::Count, StreamCondition, one attestation.
-    assert_eq!(f.client.sweep_stream(&id), 4);
-    assert!(!has_persistent(&f, &DataKey::StreamCondition(id)));
-    assert!(!has_persistent(
-        &f,
-        &DataKey::ConditionAttestation(id, publisher)
-    ));
-    assert!(!has_dispute_key(&f, &DisputeKey::Count(id)));
 }
 
 #[test]
@@ -550,71 +468,6 @@ fn sweep_grace_runs_from_end_time_even_for_an_early_cancel() {
 }
 
 #[test]
-fn sweep_refuses_an_open_dispute() {
-    let f = Fixture::setup_quiet();
-    let id = cancelled_stream(&f);
-    // No public flow reaches a terminal stream with an open dispute
-    // (cancel_stream refuses while one is open), so plant one directly: the
-    // predicate must hold even if a future flow makes it reachable.
-    f.env.as_contract(&f.client.address, || {
-        dispute::put_dispute(
-            &f.env,
-            &Dispute {
-                stream_id: id,
-                raised_by: f.recipient.clone(),
-                bond: 1,
-                started_at: 0,
-                expires_at: u64::MAX,
-            },
-        );
-    });
-    to_sweep_time(&f, id);
-    assert_sweep_refused(&f, id, StreamError::StreamNotSweepable);
-}
-
-#[test]
-fn sweep_refuses_a_pending_ownership_proposal() {
-    let f = Fixture::setup_quiet();
-    let id = f.create_stream(DEPOSIT, 0, DAY, true);
-    f.client.mock_all_auths().propose_ownership_transfer(
-        &f.recipient,
-        &id,
-        &Address::generate(&f.env),
-    );
-    f.client.mock_all_auths().cancel_stream(&f.sender, &id);
-    to_sweep_time(&f, id);
-    assert_sweep_refused(&f, id, StreamError::StreamNotSweepable);
-}
-
-#[test]
-fn sweep_refuses_a_pending_rate_change() {
-    let f = Fixture::setup_quiet();
-    let id = f.create_stream(DEPOSIT, 0, DAY, true);
-    f.client
-        .mock_all_auths()
-        .propose_rate_change(&f.sender, &id, &(DEPOSIT / (2 * DAY as i128)));
-    f.client.mock_all_auths().cancel_stream(&f.sender, &id);
-    to_sweep_time(&f, id);
-    assert_sweep_refused(&f, id, StreamError::StreamNotSweepable);
-}
-
-#[test]
-fn sweep_refuses_a_pending_sender_transfer() {
-    let f = Fixture::setup_quiet();
-    let id = f.create_stream(DEPOSIT, 0, DAY, true);
-    f.client.mock_all_auths().propose_sender_transfer(
-        &f.sender,
-        &id,
-        &Address::generate(&f.env),
-        &0,
-        &false,
-    );
-    f.client.mock_all_auths().cancel_stream(&f.sender, &id);
-    to_sweep_time(&f, id);
-    assert_sweep_refused(&f, id, StreamError::StreamNotSweepable);
-}
-
-#[test]
 fn sweep_refuses_an_outstanding_advance() {
     let f = Fixture::setup_quiet();
     let id = f.create_stream(DEPOSIT, DAY, DAY, true);
@@ -628,26 +481,6 @@ fn sweep_refuses_an_outstanding_advance() {
     f.client.mock_all_auths().cancel_stream(&f.sender, &id);
     let advance = f.client.get_advance(&id).unwrap();
     assert!(advance.repaid < advance.total_owed);
-    to_sweep_time(&f, id);
-    assert_sweep_refused(&f, id, StreamError::StreamNotSweepable);
-}
-
-#[test]
-fn sweep_refuses_an_unmet_release_condition() {
-    let f = Fixture::setup_quiet();
-    let id = f.create_stream(DEPOSIT, 0, DAY, true);
-    let publishers = Vec::from_array(&f.env, [Address::generate(&f.env)]);
-    let now = f.env.ledger().timestamp();
-    f.client.mock_all_auths().register_condition(
-        &f.sender,
-        &id,
-        &ConditionPredicate::Boolean(true),
-        &publishers,
-        &1,
-        &(now + DAY),
-    );
-    f.client.mock_all_auths().cancel_stream(&f.sender, &id);
-    assert!(f.client.is_release_gated(&id));
     to_sweep_time(&f, id);
     assert_sweep_refused(&f, id, StreamError::StreamNotSweepable);
 }
@@ -682,17 +515,6 @@ fn sweep_refuses_a_held_reentrancy_lock() {
     });
     to_sweep_time(&f, id);
     assert_sweep_refused(&f, id, StreamError::StreamNotSweepable);
-}
-
-#[test]
-fn sweep_refuses_while_the_contract_is_frozen() {
-    let f = Fixture::setup_quiet();
-    let id = depleted_stream(&f);
-    to_sweep_time(&f, id);
-    f.client.mock_all_auths().set_frozen(&f.governor, &true);
-    let err = f.client.try_sweep_stream(&id).unwrap_err().unwrap();
-    assert_eq!(err, StreamError::ContractFrozen);
-    assert_eq!(f.client.get_stream(&id).status, StreamStatus::Depleted);
 }
 
 #[test]

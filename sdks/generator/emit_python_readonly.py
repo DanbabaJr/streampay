@@ -129,6 +129,18 @@ def _spec_dict(spec: ir.SpecIR) -> dict:
             "version": spec.contract.version,
             "description": spec.contract.description,
         },
+        **(
+            {
+                "admin_contract": {
+                    "name": spec.admin_contract.name,
+                    "crate": spec.admin_contract.crate,
+                    "version": spec.admin_contract.version,
+                    "description": spec.admin_contract.description,
+                }
+            }
+            if spec.admin_contract is not None
+            else {}
+        ),
         "constants": {
             item.name: {"value": item.value, "type": item.type}
             for item in spec.constants
@@ -139,6 +151,7 @@ def _spec_dict(spec: ir.SpecIR) -> dict:
                 "args": [_field_spec(argument) for argument in item.args],
                 "returns": _type_spec(item.returns),
                 "mutating": item.mutating,
+                "contract": item.contract,
                 **({"error": item.error} if item.error is not None else {}),
                 **({"doc": item.doc} if item.doc else {}),
             }
@@ -197,7 +210,31 @@ def _spec_dict(spec: ir.SpecIR) -> dict:
 
 
 def read_functions(spec: dict) -> list[dict]:
-    return [function for function in spec["functions"] if not function["mutating"]]
+    return [
+        function
+        for function in spec["functions"]
+        if not function["mutating"] and function.get("contract", "core") == "core"
+    ]
+
+
+def admin_read_functions(spec: dict) -> list[dict]:
+    return [
+        function
+        for function in spec["functions"]
+        if not function["mutating"] and function.get("contract", "core") == "admin"
+    ]
+
+
+def codec_functions(functions: list[dict]) -> list[dict]:
+    """One entry per distinct operation name, in first-seen order.
+
+    Operations that exist on both contracts have identical arguments and
+    return types, so one argument builder and result decoder serves both.
+    """
+    seen: dict[str, dict] = {}
+    for function in functions:
+        seen.setdefault(function["name"], function)
+    return list(seen.values())
 
 
 def type_names(spec: dict) -> tuple[set[str], set[str], set[str]]:
@@ -236,7 +273,7 @@ def types_in(value: object) -> set[str]:
 def reachable_types(spec: dict) -> tuple[list[dict], list[dict], list[dict]]:
     structs, enums, unions = type_names(spec)
     required = event_types(spec)
-    for function in read_functions(spec):
+    for function in read_functions(spec) + admin_read_functions(spec):
         for argument in function["args"]:
             required.update(types_in(argument["type"]))
         required.update(types_in(function["returns"]))
@@ -570,9 +607,21 @@ def generate_function(function: dict) -> list[str]:
     return lines
 
 
-def generate_client(functions: list[dict]) -> list[str]:
-    lines = ["class ReadClient:"]
-    lines.append('    """Transport-agnostic read-only client. No signing or submission methods are exposed."""')
+def generate_client(
+    functions: list[dict],
+    *,
+    class_name: str = "ReadClient",
+    admin: bool = False,
+) -> list[str]:
+    doc = (
+        "Transport-agnostic read-only client. No signing or submission methods are exposed."
+        if not admin
+        else "Transport-agnostic read-only admin client. No signing or "
+        "submission methods are exposed. The transport must target the "
+        "admin contract: method names alone do not identify the contract."
+    )
+    lines = [f"class {class_name}:"]
+    lines.append(f'    """{doc}"""')
     lines.extend(["", "    def __init__(self, transport: ReadTransport) -> None:", "        self._transport = transport", ""])
     lines.append("    def _call(self, method: str, args: Sequence[bytes], decoder: Any) -> Any:")
     lines.append("        return decoder(self._transport.simulate(method, args))")
@@ -617,15 +666,21 @@ def outputs(spec: ir.SpecIR | dict, fingerprint: str, errors: list[tuple[int, st
         spec = _spec_dict(spec)
     structs, enums, unions = reachable_types(spec)
     functions = read_functions(spec)
+    admin_functions = admin_read_functions(spec)
+    codec = codec_functions(functions + admin_functions)
     events = spec["events"]
     lines = [HEADER.format(fingerprint=fingerprint).rstrip(), "", RUNTIME_IMPORTS.rstrip(), ""]
     lines.append(f"SPEC_FINGERPRINT = {fingerprint!r}")
     lines.append(f"CONTRACT_VERSION = {spec['contract']['version']!r}")
+    if spec.get("admin_contract") is not None:
+        lines.append(f"ADMIN_CONTRACT_VERSION = {spec['admin_contract']['version']!r}")
     for name, constant in spec.get("constants", {}).items():
         lines.append(f"{name} = {constant['value']!r}")
     lines.append("")
     for function in functions:
         lines.append(f"{function['name'].upper()} = {function['name']!r}")
+    for function in admin_functions:
+        lines.append(f"ADMIN_{function['name'].upper()} = {function['name']!r}")
     lines.append("")
     lines.extend(generate_error_enum(errors))
     for enum in enums:
@@ -636,20 +691,25 @@ def outputs(spec: ir.SpecIR | dict, fingerprint: str, errors: list[tuple[int, st
         lines.extend(generate_struct(struct))
     for event in events:
         lines.extend(generate_event(event))
-    for function in functions:
+    for function in codec:
         lines.extend(generate_function(function))
     lines.extend(generate_client(functions))
+    if spec.get("admin_contract") is not None:
+        lines.extend(generate_client(admin_functions, class_name="AdminReadClient", admin=True))
     lines.extend(generate_event_decoder(events))
 
     public = ["SPEC_FINGERPRINT", "CONTRACT_VERSION", "StreamError", "ReadClient", "StreamPayEvent"]
+    if spec.get("admin_contract") is not None:
+        public += ["ADMIN_CONTRACT_VERSION", "AdminReadClient"]
     public.extend(spec.get("constants", {}))
     public.extend(function["name"].upper() for function in functions)
+    public.extend(f"ADMIN_{function['name'].upper()}" for function in admin_functions)
     public.extend(struct["name"] for struct in structs)
     public.extend(enum["name"] for enum in enums)
     public.extend(union["name"] for union in unions)
     public.extend(event["name"] for event in events)
-    public.extend(f"{function['name']}_args" for function in functions)
-    public.extend(f"decode_{function['name']}_result" for function in functions)
+    public.extend(f"{function['name']}_args" for function in codec)
+    public.extend(f"decode_{function['name']}_result" for function in codec)
     public.extend(["decode_contract_error", "decode_stream_pay_event", "ScVal", "decode_scval"])
     lines.append("__all__ = [")
     for name in public:

@@ -2988,6 +2988,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "stream-admin"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek 3.0.0",
+ "proptest",
+ "soroban-sdk",
+ "streampay-contract",
+ "streampay-types",
+]
+
+[[package]]
 name = "stream-nft"
 version = "0.1.0"
 dependencies = [
@@ -3008,7 +3019,9 @@ dependencies = [
  "sha2 0.11.2",
  "soroban-ledger-snapshot",
  "soroban-sdk",
+ "stream-admin",
  "streampay-model",
+ "streampay-types",
  "syn 3.0.10",
 ]
 
@@ -3040,6 +3053,7 @@ name = "streampay-payout-router"
 version = "0.1.0"
 dependencies = [
  "soroban-sdk",
+ "stream-admin",
  "streampay-contract",
 ]
 
@@ -3057,6 +3071,13 @@ dependencies = [
  "sha2 0.11.2",
  "stellar-strkey 1.0.0",
  "stellar-xdr 30.0.0",
+]
+
+[[package]]
+name = "streampay-types"
+version = "0.1.0"
+dependencies = [
+ "soroban-sdk",
 ]
 
 [[package]]

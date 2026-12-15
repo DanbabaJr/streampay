@@ -4,6 +4,11 @@ Produces the dependency-free package's typed values, argument codecs, result
 decoders, event union and a read-only method mixin. The existing synchronous
 ``Client`` supplies ``_read`` and keeps its hand-written transport and write
 pipeline, so generation does not invent a second RPC implementation.
+
+The spec covers two contracts: core reads live in ``ReadOnlyMethods``
+(``METHODS``) and admin reads in ``AdminReadOnlyMethods``
+(``ADMIN_METHODS``). Operations that exist on both contracts share one
+argument class and result decoder, since their signatures agree.
 """
 from __future__ import annotations
 
@@ -45,6 +50,48 @@ PYTHON_TYPES = {
 def _spec() -> SpecIR:
     assert SPEC is not None, "outputs() must install the spec before rendering"
     return SPEC
+
+
+# Methods of the inner-authorization flow: the beneficiary/operator signatures
+# are verified against a canonical message that commits to the admin
+# contract's address, not the core contract's (see sponsor.rs in the admin
+# crate). The emitted docs carry that note so a signer never targets the
+# wrong contract.
+SPONSOR_SIGNING_METHODS = frozenset(
+    {
+        "sponsored_withdraw",
+        "register_sponsor",
+        "enroll_beneficiary",
+        "rotate_operator_key",
+    }
+)
+SPONSOR_NOTE = (
+    "The signed message commits to the admin contract's address, not the "
+    "core contract's — clients sign for the admin contract after the split."
+)
+
+
+def function_doc(function: Function) -> str:
+    """A function's doc text plus the sponsor note where it applies."""
+    doc = function.doc
+    if function.contract == "admin" and function.name in SPONSOR_SIGNING_METHODS:
+        doc = f"{doc}\n\n{SPONSOR_NOTE}" if doc else SPONSOR_NOTE
+    return doc
+
+
+def codec_functions() -> list[Function]:
+    """One entry per distinct operation name, in first-seen spec order.
+
+    Operations that exist on both contracts have identical arguments and
+    return types, so one argument class and result decoder serves both; the
+    entry with documentation wins when the two docs differ.
+    """
+    seen: dict[str, Function] = {}
+    for function in _spec().functions:
+        existing = seen.get(function.name)
+        if existing is None or (not existing.doc and function.doc):
+            seen[function.name] = function
+    return list(seen.values())
 
 
 def camel(name: str) -> str:
@@ -212,7 +259,7 @@ def _generate_args(function: Function) -> list[str]:
         return []
     name = pascal(function.name) + "Args"
     lines = ["@dataclass(frozen=True)", f"class {name}:"]
-    lines += _doclines(function.doc, "    ")
+    lines += _doclines(function_doc(function), "    ")
     lines += _field_lines(function.args, "    ", optional_defaults=False)
     lines.append("")
     lines.append("    def to_scvals(self) -> list[ScVal]:")
@@ -242,13 +289,22 @@ def _generate_decoder(function: Function) -> list[str]:
     return lines
 
 
-def _generate_read_methods(functions: tuple[Function, ...]) -> list[str]:
+def _generate_read_methods(
+    functions: tuple[Function, ...],
+    *,
+    class_name: str = "ReadOnlyMethods",
+    methods_map: str = "METHODS",
+) -> list[str]:
+    class_doc = (
+        "Typed read-only calls over a host that implements ``_read``."
+        if class_name == "ReadOnlyMethods"
+        else "Typed read-only admin calls over a host that implements "
+        "``_read`` against the admin contract."
+    )
     lines = [
-        "T = TypeVar(\"T\")",
         "",
-        "",
-        "class ReadOnlyMethods:",
-        "    \"\"\"Typed read-only calls over a host that implements ``_read``.\"\"\"",
+        f"class {class_name}:",
+        f"    \"\"\"{class_doc}\"\"\"",
         "",
         "    def _read(",
         "        self, method: str, args: list[ScVal], decode: Callable[[Any], T]",
@@ -270,7 +326,7 @@ def _generate_read_methods(functions: tuple[Function, ...]) -> list[str]:
         else:
             lines.append("        args = []")
         lines.append(
-            f"        return self._read(METHODS[{camel(function.name)!r}], args, "
+            f"        return self._read({methods_map}[{camel(function.name)!r}], args, "
             f"decode_{function.name}_result)"
         )
         lines.append("")
@@ -539,12 +595,19 @@ def generate_python() -> str:
     lines = [HEADER.format(fingerprint=FINGERPRINT), '"""Typed StreamPay bindings generated from the canonical spec."""', "", "from __future__ import annotations", "", "from dataclasses import dataclass, field", "from enum import IntEnum", "from typing import Any, Callable, Final, TypeVar", "", "from .xdr import (", "    ContractEvent,", "    ScVal,", "    XdrError,", "    address_to_scval,", "    bool_to_scval,", "    i128_to_scval,", "    scval_to_address,", "    scval_to_bool,", "    scval_to_i128,", "    scval_to_struct,", "    scval_to_u64,", "    u64_to_scval,", ")", ""]
     lines.append(f'SPEC_FINGERPRINT = "{FINGERPRINT}"')
     lines.append(f"CONTRACT_VERSION: Final = {spec.contract.version!r}")
+    if spec.admin_contract is not None:
+        lines.append(f"ADMIN_CONTRACT_VERSION: Final = {spec.admin_contract.version!r}")
     for constant in spec.constants:
         lines.append(f"{constant.name}: Final = {constant.value}")
     lines += ["", "METHODS: Final[dict[str, str]] = {"]
-    for function in spec.functions:
+    for function in spec.functions_for("core"):
         lines.append(f"    {camel(function.name)!r}: {function.name!r},")
     lines += ["}", ""]
+    if spec.admin_contract is not None:
+        lines += ["", "ADMIN_METHODS: Final[dict[str, str]] = {"]
+        for function in spec.functions_for("admin"):
+            lines.append(f"    {camel(function.name)!r}: {function.name!r},")
+        lines += ["}", ""]
 
     lines.append("class StreamError(IntEnum):")
     for code, name in ERRORS:
@@ -579,7 +642,7 @@ def generate_python() -> str:
         lines += _generate_union(union)
     for struct in spec.structs:
         lines += _generate_struct(struct)
-    for function in spec.functions:
+    for function in codec_functions():
         lines += _generate_args(function)
     for event in spec.events:
         lines += _generate_event(event)
@@ -593,12 +656,13 @@ def generate_python() -> str:
     lines.append("")
     lines += _registries(spec)
     lines += _generate_event_decoder(spec.events)
-    for function in spec.functions:
+    for function in codec_functions():
         lines += _generate_decoder(function)
 
     lines.append("FUNCTIONS: Final[list[dict[str, Any]]] = [")
     for function in spec.functions:
         lines.append("    {")
+        lines.append(f"        \"contract\": {function.contract!r},")
         lines.append(f"        \"name\": {function.name!r},")
         lines.append(f"        \"arg_names\": {[item.name for item in function.args]!r},")
         lines.append(f"        \"arg_types\": {[item.type.label for item in function.args]!r},")
@@ -606,7 +670,17 @@ def generate_python() -> str:
         lines.append(f"        \"mutating\": {function.mutating!r},")
         lines.append("    },")
     lines += ["]", ""]
-    lines += _generate_read_methods(spec.read_functions)
+    lines.append("T = TypeVar(\"T\")")
+    lines.append("")
+    core_reads = tuple(f for f in spec.functions_for("core") if not f.mutating)
+    admin_reads = tuple(f for f in spec.functions_for("admin") if not f.mutating)
+    lines += _generate_read_methods(core_reads)
+    if spec.admin_contract is not None:
+        lines += _generate_read_methods(
+            admin_reads,
+            class_name="AdminReadOnlyMethods",
+            methods_map="ADMIN_METHODS",
+        )
 
     public = [
         "CONTRACT_VERSION",
@@ -622,9 +696,11 @@ def generate_python() -> str:
         *[item.name for item in spec.enums + spec.structs + spec.unions],
         *[f"{union.name}{case.name}" for union in spec.unions for case in union.cases],
         *[f"{event.name}Event" for event in spec.events],
-        *[pascal(function.name) + "Args" for function in spec.functions if function.args],
-        *[f"decode_{function.name}_result" for function in spec.functions],
+        *[pascal(function.name) + "Args" for function in codec_functions() if function.args],
+        *[f"decode_{function.name}_result" for function in codec_functions()],
     ]
+    if spec.admin_contract is not None:
+        public += ["ADMIN_CONTRACT_VERSION", "ADMIN_METHODS", "AdminReadOnlyMethods"]
     lines.append("__all__ = [")
     for name in sorted(set(public)):
         lines.append(f"    {name!r},")

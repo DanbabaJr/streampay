@@ -32,7 +32,7 @@ import { sanitizeAddress } from "./privacy.ts";
 import {
   buildCancelStreamOperation,
   buildCreateStreamOperationForDays,
-  buildWithdrawAllOperation,
+  buildWithdrawManyOperation,
   buildWithdrawOperation,
   buildWithdrawMaxOperation,
   i128,
@@ -56,9 +56,14 @@ const NETWORK =
     ? Networks.PUBLIC
     : Networks.TESTNET;
 const CONTRACT_ID = process.env.NEXT_PUBLIC_STREAMING_CONTRACT_ID || "";
+const ADMIN_CONTRACT_ID =
+  process.env.NEXT_PUBLIC_STREAM_ADMIN_CONTRACT_ID || "";
 
 /** Deployed contract id — sponsors' signed intents are bound to it. */
 export const STREAMING_CONTRACT_ID = CONTRACT_ID;
+
+/** Deployed stream-admin contract id (#441): batch claims live there. */
+export const STREAM_ADMIN_CONTRACT_ID = ADMIN_CONTRACT_ID;
 
 function contract(): Contract {
   return new Contract(configuredContractId());
@@ -71,6 +76,15 @@ function configuredContractId(): string {
     );
   }
   return CONTRACT_ID;
+}
+
+function configuredAdminContractId(): string {
+  if (!ADMIN_CONTRACT_ID) {
+    throw new Error(
+      "NEXT_PUBLIC_STREAM_ADMIN_CONTRACT_ID is not set — deploy the admin contract and put its id in frontend/.env.local"
+    );
+  }
+  return ADMIN_CONTRACT_ID;
 }
 
 export interface StreamArgs {
@@ -527,60 +541,131 @@ export interface WithdrawAllResult {
   nextOffset: number | null;
 }
 
-export function decodeWithdrawAllResult(v: xdr.ScVal): WithdrawAllResult {
-  const native = scValToNative(v) as {
-    transfers?: Array<{ token: unknown; amount: unknown }>;
-    successful_stream_ids?: unknown[];
-    failed_streams?: Array<{ stream_id: unknown; error_code: unknown }>;
-    next_offset?: unknown;
-  };
-
-  const transfers: AssetTransfer[] = Array.isArray(native.transfers)
-    ? native.transfers.map((t) => ({
-        token: String(t.token),
-        amount: BigInt(t.amount as bigint | number | string),
-      }))
-    : [];
-
-  const successfulStreamIds: string[] = Array.isArray(native.successful_stream_ids)
-    ? native.successful_stream_ids.map((id) => String(id))
-    : [];
-
-  const failedStreams: ClaimFailure[] = Array.isArray(native.failed_streams)
-    ? native.failed_streams.map((f) => ({
-        streamId: String(f.stream_id),
-        errorCode: Number(f.error_code),
-      }))
-    : [];
-
-  const nextOffset =
-    native.next_offset !== undefined && native.next_offset !== null
-      ? Number(native.next_offset)
-      : null;
-
-  return {
-    transfers,
-    successfulStreamIds,
-    failedStreams,
-    nextOffset,
-  };
+/** One entry of an admin `withdraw_many` result, in request order. */
+export interface WithdrawManyEntry {
+  streamId: string;
+  amount: bigint;
+  /** `0` once the entry settled, otherwise the `StreamError` code that skipped it. */
+  code: number;
 }
 
+export function decodeWithdrawManyEntries(v: xdr.ScVal): WithdrawManyEntry[] {
+  const native = scValToNative(v) as Array<{
+    stream_id?: unknown;
+    amount?: unknown;
+    code?: unknown;
+  }>;
+  if (!Array.isArray(native)) return [];
+  return native.map((e) => ({
+    streamId: String(e.stream_id),
+    amount: BigInt(e.amount as bigint | number | string),
+    code: Number(e.code),
+  }));
+}
+
+/** The admin contract settles at most this many streams per `withdraw_many` call. */
+const MAX_WITHDRAW_BATCH = 20;
+
 /**
- * Claims all accrued funds across all streams for a recipient in a single batch,
- * aggregating transfers per asset. Supports chunked continuation token pagination.
+ * Claims all accrued funds across all streams for a recipient.
+ *
+ * The core `withdraw_all` entrypoint was cut in #441 (it is what pushed the
+ * core wasm over budget); the same outcome is replicated here: page the
+ * recipient's stream ids through the core `recipient_streams` view, then
+ * settle them in `withdraw_many` chunks of at most `MAX_WITHDRAW_BATCH`
+ * against the stream-admin contract, non-strict so a stream that cannot
+ * settle is reported per entry instead of reverting the chunk. Transfers
+ * are aggregated per asset from each stream's token, so the result keeps
+ * the shape `withdraw_all` used to return. One transaction per chunk — a
+ * large portfolio therefore submits several transactions, where the old
+ * single call settled everything atomically.
+ *
+ * `pageBounds` scopes the claim to one window of the recipient index:
+ * `offset` is where paging starts, `limit` how many ids at most. Without
+ * it the whole index is claimed. `nextOffset` is the offset to pass for
+ * the following window, or `null` when the index is exhausted.
  */
 export async function withdrawAllFromStreams(
   recipient: string,
   signer: TxSigner,
   pageBounds?: { offset: number; limit: number }
 ): Promise<WithdrawAllResult> {
-  return send(
-    recipient,
-    buildWithdrawAllOperation(CONTRACT_ID, recipient, pageBounds),
-    (v) => decodeWithdrawAllResult(v),
-    signer
+  const startOffset = pageBounds?.offset ?? 0;
+  const limit = pageBounds?.limit;
+  const ids: string[] = [];
+  let offset = startOffset;
+  for (;;) {
+    const remaining = limit === undefined ? MAX_PAGE_SIZE : limit - ids.length;
+    if (remaining <= 0) break;
+    const page = await readStreamIdsPage(
+      "recipient_streams",
+      recipient,
+      offset
+    );
+    const take = page.slice(0, remaining);
+    ids.push(...take);
+    offset += take.length;
+    if (page.length < MAX_PAGE_SIZE) break;
+  }
+  const exhausted = limit === undefined || ids.length < limit;
+
+  // Each stream's token, for per-asset aggregation of the settled amounts.
+  // A stream that fails to read (archived, RPC hiccup) still settles — its
+  // amount just cannot be attributed to an asset, so it is left out of
+  // `transfers` while its id still counts as successful.
+  const tokens = new Map<string, string>();
+  await Promise.all(
+    ids.map((id) =>
+      readStream(id)
+        .then((s) => tokens.set(id, s.token))
+        .catch(() => undefined)
+    )
   );
+
+  const transfersByToken = new Map<string, bigint>();
+  const successfulStreamIds: string[] = [];
+  const failedStreams: ClaimFailure[] = [];
+  for (let i = 0; i < ids.length; i += MAX_WITHDRAW_BATCH) {
+    const chunk = ids.slice(i, i + MAX_WITHDRAW_BATCH);
+    const entries = await send(
+      recipient,
+      buildWithdrawManyOperation(
+        configuredAdminContractId(),
+        recipient,
+        chunk,
+        false
+      ),
+      (v) => decodeWithdrawManyEntries(v),
+      signer
+    );
+    for (const entry of entries) {
+      if (entry.code === 0) {
+        successfulStreamIds.push(entry.streamId);
+        const token = tokens.get(entry.streamId);
+        if (token !== undefined && entry.amount > 0n) {
+          transfersByToken.set(
+            token,
+            (transfersByToken.get(token) ?? 0n) + entry.amount
+          );
+        }
+      } else {
+        failedStreams.push({
+          streamId: entry.streamId,
+          errorCode: entry.code,
+        });
+      }
+    }
+  }
+
+  return {
+    transfers: [...transfersByToken.entries()].map(([token, amount]) => ({
+      token,
+      amount,
+    })),
+    successfulStreamIds,
+    failedStreams,
+    nextOffset: exhausted ? null : startOffset + ids.length,
+  };
 }
 
 /**

@@ -63,6 +63,43 @@ class PythonEmitterTest(unittest.TestCase):
                 self.assertNotIn(f"def decode_{name}_result(", self.generated)
                 self.assertNotIn(f"{name.upper()} = {name!r}", self.generated)
 
+    def test_admin_read_operations_live_in_the_admin_client(self) -> None:
+        admin_reads = readonly_emitter.admin_read_functions(self.spec)
+        self.assertEqual(len(admin_reads), 25)
+        self.assertEqual(len(self.read_only), 30)
+        client = next(
+            node
+            for node in self.tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "AdminReadClient"
+        )
+        methods = {node.name for node in client.body if isinstance(node, ast.FunctionDef)}
+        self.assertEqual(
+            methods,
+            {"__init__", "_call", *(function["name"] for function in admin_reads)},
+        )
+        for function in admin_reads:
+            with self.subTest(operation=function["name"]):
+                self.assertIn(
+                    f"ADMIN_{function['name'].upper()} = {function['name']!r}",
+                    self.generated,
+                )
+        # Shared names share one builder/decoder.
+        for name in ("get_condition", "is_release_gated", "get_dispute", "sender_history"):
+            with self.subTest(operation=name):
+                builders = [
+                    node
+                    for node in self.tree.body
+                    if isinstance(node, ast.FunctionDef) and node.name == f"{name}_args"
+                ]
+                decoders = [
+                    node
+                    for node in self.tree.body
+                    if isinstance(node, ast.FunctionDef)
+                    and node.name == f"decode_{name}_result"
+                ]
+                self.assertEqual(len(builders), 1)
+                self.assertEqual(len(decoders), 1)
+
     def test_every_event_has_a_typed_class_and_dispatch_case(self) -> None:
         classes = {
             node.name for node in self.tree.body if isinstance(node, ast.ClassDef)

@@ -3,7 +3,9 @@
 - **Target Version**: `v1.0.0-rc` (Audit Preparation - Refreshed Scope)
 - **Target Network**: Stellar Mainnet (Soroban Protocol 22 / Protocol 23 / Protocol 24+)
 - **In-Scope Contract Crates**:
-  - `contracts/streaming-payments/` (`streampay-contract`) — Core escrow engine & gas sponsorship
+  - `contracts/streaming-payments/` (`streampay-contract`) — Core escrow engine (split core, #441)
+  - `contracts/stream-admin/` (`stream-admin`) — Governance, policy, sponsor, schedule, dispute, ownership/rate, lineage, batch withdrawals
+  - `contracts/stream-types/` (`streampay-types`) — Shared types/errors for the split
   - `contracts/passkey-signer/` (`streampay-passkey-signer`) — On-chain WebAuthn assertion verification
   - `contracts/stream-nft/` (`streampay-stream-nft`) — Companion single-unit SEP-41 stream NFT
 - **Reference Contract (not in the audit scope)**: `contracts/multisig/` (`streampay-multisig`) — K-of-N multisig sender/recipient example; the core contract does not depend on it ([`docs/MULTISIG.md`](./MULTISIG.md))

@@ -6,10 +6,12 @@ structs, ScVal codecs, the error enum read from the canonical catalog, one
 request builder and result decoder per read method, and a transport-agnostic
 ``ReadClient``).
 
-Only the read half of the contract is emitted: every operation whose spec
+Only the read half of each contract is emitted: every operation whose spec
 entry has ``mutating: false``, plus the types reachable from their arguments
 and return values. Writes and their types are deliberately out of scope, so the
-crate carries no signing or submission code.
+crate carries no signing or submission code. The admin contract's reads live
+in ``AdminReadClient``; the transport it is built over must target the admin
+contract, since method names alone do not identify the contract.
 
 The crate shell (``Cargo.toml``, ``src/lib.rs``, tests) is hand-written, the
 same way the TypeScript package's ``package.json`` and runtime are; this module
@@ -118,9 +120,11 @@ def _can_encode_argument(value: TypeRef) -> bool:
     return value.kind == "primitive" and value.name in ENCODABLE_ARGUMENTS
 
 
-def read_functions() -> list[Function]:
+def read_functions(contract: str = "core") -> list[Function]:
     """Operations a read-only client exposes, in spec order."""
-    functions = list(_spec().read_functions)
+    functions = [
+        function for function in _spec().read_functions if function.contract == contract
+    ]
     for function in functions:
         for arg in function.args:
             if not _can_encode_argument(arg.type):
@@ -129,6 +133,18 @@ def read_functions() -> list[Function]:
                     f"type {arg.type.label!r}"
                 )
     return functions
+
+
+def codec_functions(functions: list[Function]) -> list[Function]:
+    """One entry per distinct operation name, in first-seen order.
+
+    Operations that exist on both contracts have identical arguments and
+    return types, so one request builder and result decoder serves both.
+    """
+    seen: dict[str, Function] = {}
+    for function in functions:
+        seen.setdefault(function.name, function)
+    return list(seen.values())
 
 
 def reachable_types() -> tuple[list[StructType], list[EnumType], list[UnionType]]:
@@ -505,14 +521,27 @@ def generate_decoder(function: Function) -> list[str]:
     return lines
 
 
-def generate_client(functions: list[Function]) -> list[str]:
+def generate_client(
+    functions: list[Function],
+    *,
+    class_name: str = "ReadClient",
+    admin: bool = False,
+) -> list[str]:
+    doc = (
+        "/// A read-only client over any [`crate::ReadTransport`]."
+        if not admin
+        else "/// A read-only admin client over any [`crate::ReadTransport`].\n"
+        "///\n"
+        "/// The transport must target the admin contract: method names alone\n"
+        "/// do not identify the contract."
+    )
     lines = [
-        "/// A read-only client over any [`crate::ReadTransport`].",
-        "pub struct ReadClient<T> {",
+        doc,
+        f"pub struct {class_name}<T> {{",
         "    transport: T,",
         "}",
         "",
-        "impl<T> ReadClient<T> {",
+        f"impl<T> {class_name}<T> {{",
         "    pub fn new(transport: T) -> Self {",
         "        Self { transport }",
         "    }",
@@ -522,7 +551,7 @@ def generate_client(functions: list[Function]) -> list[str]:
         "    }",
         "}",
         "",
-        "impl<T: crate::ReadTransport> ReadClient<T> {",
+        f"impl<T: crate::ReadTransport> {class_name}<T> {{",
     ]
     for function in functions:
         name = function.name
@@ -553,7 +582,9 @@ def generate_generated_rs() -> str:
     spec = _spec()
     structs, enums, unions = reachable_types()
     functions = read_functions()
-    arg_types: list[object] = [arg.type for function in functions for arg in function.args]
+    admin_functions = read_functions("admin")
+    codec = codec_functions(functions + admin_functions)
+    arg_types: list[object] = [arg.type for function in functions + admin_functions for arg in function.args]
     imported = ["ScVal"]
     if _mentions(arg_types, "i128"):
         imported.append("Int128Parts")
@@ -577,8 +608,12 @@ def generate_generated_rs() -> str:
         "",
         f"pub const SPEC_FINGERPRINT: &str = {quote(FINGERPRINT)};",
         f"pub const CONTRACT_VERSION: &str = {quote(spec.contract.version)};",
-        "",
     ]
+    if spec.admin_contract is not None:
+        lines.append(
+            f"pub const ADMIN_CONTRACT_VERSION: &str = {quote(spec.admin_contract.version)};"
+        )
+    lines.append("")
 
     for constant in spec.constants:
         rust_type = VALUE_TYPES.get(constant.type, "u64")
@@ -586,7 +621,7 @@ def generate_generated_rs() -> str:
     lines.append("")
 
     lines.append("/// Contract method names, e.g. `GET_STREAM`.")
-    for function in functions:
+    for function in codec:
         lines.append(
             f"pub const {function.name.upper()}: &str = {quote(function.name)};"
         )
@@ -601,12 +636,16 @@ def generate_generated_rs() -> str:
 
     lines += generate_error_enum()
 
-    for function in functions:
+    for function in codec:
         lines += generate_args(function)
-    for function in functions:
+    for function in codec:
         lines += generate_decoder(function)
 
     lines += generate_client(functions)
+    if spec.admin_contract is not None:
+        lines += generate_client(
+            admin_functions, class_name="AdminReadClient", admin=True
+        )
     return "\n".join(lines).rstrip("\n") + "\n"
 
 

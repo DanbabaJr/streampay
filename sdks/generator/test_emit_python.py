@@ -96,16 +96,38 @@ class PythonEmitterTest(unittest.TestCase):
             emit_python.camel(function.name): function.name
             for function in self.spec.functions
         }
-        self.assertEqual(generated.METHODS, expected_methods)
-        self.assertEqual(len(generated.FUNCTIONS), 136)
+        # Shared names (get_condition, is_release_gated, …) appear in both
+        # maps with the same value; the merge must still cover every operation.
+        self.assertEqual({**generated.METHODS, **generated.ADMIN_METHODS}, expected_methods)
+        self.assertEqual(
+            set(generated.METHODS),
+            {
+                emit_python.camel(f.name)
+                for f in self.spec.functions_for("core")
+            },
+        )
+        self.assertEqual(
+            set(generated.ADMIN_METHODS),
+            {
+                emit_python.camel(f.name)
+                for f in self.spec.functions_for("admin")
+            },
+        )
+        self.assertEqual(len(generated.FUNCTIONS), 166)
         read_names = {function.name for function in self.spec.read_functions}
         emitted = {
             name
             for name, value in generated.ReadOnlyMethods.__dict__.items()
             if callable(value) and name != "_read"
         }
-        self.assertEqual(emitted, read_names)
-        self.assertEqual(len(emitted), 44)
+        emitted_admin = {
+            name
+            for name, value in generated.AdminReadOnlyMethods.__dict__.items()
+            if callable(value) and name != "_read"
+        }
+        self.assertEqual(emitted | emitted_admin, read_names)
+        self.assertEqual(len(emitted), 30)
+        self.assertEqual(len(emitted_admin), 25)
 
     def test_every_argument_codec_and_result_decoder_roundtrips(self) -> None:
         for function in self.spec.functions:

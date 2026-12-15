@@ -1313,11 +1313,25 @@ export function createApp(
 export async function run(): Promise<void> {
   const rpcUrl = process.env.RPC_URL ?? "https://soroban-testnet.stellar.org";
   const contractId = process.env.CONTRACT_ID;
+  // From #441 on, StreamPay is two contracts: the admin contract emits the
+  // governance/policy/sponsor/schedule/dispute/ownership/rate/lineage/
+  // condition/batch-withdraw events. When ADMIN_CONTRACT_ID is set, the
+  // indexer subscribes to both contracts' events and decodes both with the
+  // registry shapes; when it is unset (pre-split deployments), behaviour is
+  // unchanged.
+  const adminContractId = process.env.ADMIN_CONTRACT_ID || undefined;
   const pollInterval = Number(process.env.POLL_INTERVAL_MS ?? 5000);
   const port = Number(process.env.PORT ?? 8787);
   const dbPath = process.env.DATABASE_PATH ?? "./data/streampay.sqlite";
 
   if (!contractId) throw new Error("CONTRACT_ID is required");
+  // From #441 on, StreamPay is two contracts: the admin contract emits the
+  // governance/policy/sponsor/schedule/dispute/ownership/rate/lineage/
+  // condition/batch-withdraw events. When ADMIN_CONTRACT_ID is set, the
+  // indexer subscribes to both contracts' events and decodes both with the
+  // registry shapes; when it is unset (pre-split deployments), behaviour is
+  // unchanged.
+  const governedContractIds = adminContractId !== undefined ? [contractId, adminContractId] : [contractId];
   if (!Number.isFinite(pollInterval) || pollInterval < 250) throw new Error("POLL_INTERVAL_MS must be at least 250");
 
   const webhookCipher = SecretCipher.fromEnv();
@@ -1544,8 +1558,8 @@ export async function run(): Promise<void> {
       getRateBudget: () => manager.getRateBudget(),
     },
     sink: store,
-    decode: (event) => decodeEvent(event, { contractId }),
-    filters: [{ type: "contract", contractIds: [contractId], topics: topicFilters }],
+    decode: (event) => decodeEvent(event, { contractIds: governedContractIds }),
+    filters: [{ type: "contract", contractIds: governedContractIds, topics: topicFilters }],
     initialLedger,
     pageLimit: envInt("INGEST_PAGE_LIMIT", 1000),
     windowLedgers: envInt("INGEST_WINDOW_LEDGERS", 20),

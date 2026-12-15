@@ -46,11 +46,13 @@
 //! `scripts/verify-fees.ts` automates all three cross-checks (stored
 //! totals vs. scanned fees vs. decoded events) against a public RPC.
 
+pub use streampay_types::{FeeScan, Treasury};
+
 use soroban_sdk::{contracttype, Address, Env};
 
-use crate::errors::StreamError;
 use crate::stream::{DataKey, MAX_PAGE_SIZE, TTL_EXTEND_LEDGERS, TTL_THRESHOLD_LEDGERS};
 use crate::surface::{self, Branch};
+use streampay_types::StreamError;
 
 /// Basis-point denominator: `10_000` bps == 100 %.
 pub const BPS_DENOMINATOR: u32 = 10_000;
@@ -62,46 +64,6 @@ pub const BPS_DENOMINATOR: u32 = 10_000;
 /// conservative. Raising it would require a new Wasm release (and is an
 /// explicit, auditable interface change).
 pub const MAX_FEE_BPS: u32 = 100;
-
-#[cfg_attr(not(target_family = "wasm"), doc = " Per-token fee accounting.")]
-#[cfg_attr(not(target_family = "wasm"), doc = "")]
-#[cfg_attr(
-    not(target_family = "wasm"),
-    doc = " Kept in persistent storage under [`DataKey::Treasury`], written only by"
-)]
-#[cfg_attr(
-    not(target_family = "wasm"),
-    doc = " fee-affecting entrypoints, so it changes strictly in step with the"
-)]
-#[cfg_attr(
-    not(target_family = "wasm"),
-    doc = " `FeeCharged` / `FeeWithdrawn` event streams."
-)]
-#[contracttype]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Treasury {
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Total fees ever charged for this token (Σ `FeeCharged` events)."
-    )]
-    pub charged_total: i128,
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Total fees ever withdrawn for this token (Σ `FeeWithdrawn` events)."
-    )]
-    pub withdrawn_total: i128,
-}
-
-impl Treasury {
-    /// Fees currently held for this token: charged minus withdrawn. Checked;
-    /// a consistent contract can never underflow here.
-    pub fn collectible(&self) -> Result<i128, StreamError> {
-        self.charged_total
-            .checked_sub(self.withdrawn_total)
-            .ok_or(StreamError::MathOverflow)
-    }
-}
-
 #[cfg_attr(
     not(target_family = "wasm"),
     doc = " Stored per-stream fee: amount plus the token it was charged in. The"
@@ -326,55 +288,6 @@ pub struct TreasuryStatus {
         doc = " Fees currently held: `charged_total - withdrawn_total`."
     )]
     pub collectible: i128,
-}
-
-#[cfg_attr(
-    not(target_family = "wasm"),
-    doc = " Result of one bounded verification scan over the stream-id space"
-)]
-#[cfg_attr(
-    not(target_family = "wasm"),
-    doc = " (see [`crate::StreamingPayments::verify_treasury`])."
-)]
-#[contracttype]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FeeScan {
-    #[cfg_attr(not(target_family = "wasm"), doc = " Token whose fees were scanned.")]
-    pub token: Address,
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " First stream id of the scan window."
-    )]
-    pub start_id: u64,
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Number of stream ids actually examined (window may be shorter than"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " requested near the end of the id space)."
-    )]
-    pub scanned_count: u32,
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Sum of per-stream stored fees within the window."
-    )]
-    pub fees_in_range: i128,
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Where the next scan window starts (scan is finished when"
-    )]
-    #[cfg_attr(not(target_family = "wasm"), doc = " `done` is true).")]
-    pub next_start: u64,
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " True when the window reached the end of the id space — paging from"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " id 1 until `done` visits every stream exactly once."
-    )]
-    pub done: bool,
 }
 
 /// One bounded page of the verification scan: sums stored per-stream fees

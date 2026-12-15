@@ -12,6 +12,7 @@ print(stream.deposit, stream.status)
 ```
 """
 from ._generated import (
+    ADMIN_METHODS,
     CONTRACT_VERSION,
     FUNCTIONS,
     MAX_DURATION_SECONDS,
@@ -74,6 +75,7 @@ from .xdr import (
 __version__ = CONTRACT_VERSION
 
 __all__ = [
+    "ADMIN_METHODS",
     "AvailableArgs",
     "CancelStreamArgs",
     "Client",

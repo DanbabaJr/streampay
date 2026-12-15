@@ -21,7 +21,7 @@ export type {
   QrChunkOptions,
   SignedEnvelopeExpectation,
 } from "./airgap.js";
-export { StreamPayMethods } from "./methods.js";
+export { StreamPayMethods, StreamAdminMethods } from "./methods.js";
 export { decodeError, StreamPayError } from "./errors.js";
 export type { ContractFailure, FailureKind, StreamPayErrorOptions } from "./errors.js";
 export { decodeEvent, decodeEventXdr, decodeEvents } from "./events.js";

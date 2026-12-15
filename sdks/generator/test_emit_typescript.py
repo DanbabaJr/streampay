@@ -42,6 +42,37 @@ class TypeScriptEmitterTest(unittest.TestCase):
             source,
         )
 
+    def test_admin_methods_get_their_own_map_and_class(self) -> None:
+        raw = minimal_spec()
+        raw["admin_contract"] = {
+            "name": "DemoAdmin",
+            "crate": "demo-admin",
+            "version": "0.1.0",
+            "description": "Synthetic admin contract.",
+        }
+        admin_fn = copy.deepcopy(raw["functions"][0])
+        admin_fn["name"] = "read_admin_demo"
+        admin_fn["contract"] = "admin"
+        shared = copy.deepcopy(raw["functions"][0])
+        shared["contract"] = "admin"
+        raw["functions"].extend([admin_fn, shared])
+        spec = ir.parse_spec(raw)
+        files = emit_typescript.outputs(spec, spec.fingerprint, [(1, "DemoError")])
+        generated = next(
+            content for path, content in files.items() if path.name == "generated.ts"
+        )
+        methods = next(
+            content for path, content in files.items() if path.name == "methods.ts"
+        )
+        self.assertIn("export const ADMIN_METHODS", generated)
+        self.assertIn('readAdminDemo: "read_admin_demo"', generated)
+        self.assertIn('readDemo: "read_demo"', generated)
+        self.assertIn("export abstract class StreamAdminMethods", methods)
+        self.assertIn("export abstract class StreamPayMethods", methods)
+        # A name shared by both contracts shares one encoder/decoder.
+        self.assertEqual(generated.count("export function encodeReadDemoArgs("), 1)
+        self.assertEqual(generated.count("export function decodeReadDemoResult("), 1)
+
     def test_bare_and_vector_results_use_distinct_decoders(self) -> None:
         raw = minimal_spec()
         source = self.render(raw)

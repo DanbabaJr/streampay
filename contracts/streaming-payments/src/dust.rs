@@ -107,9 +107,7 @@ pub fn check_claim(
 pub fn is_encumbered(env: &Env, id: u64) -> bool {
     hooks::is_stream_locked(env, id)
         || dispute::get_dispute_opt(env, id).is_some()
-        || stream::get_pending_ownership(env, id).is_some()
-        || stream::get_pending_rate_change(env, id).is_some()
-        || stream::get_pending_sender_transfer(env, id).is_some()
+        || stream::is_transfer_pending(env, id)
         || receivables::get_advance(env, id).is_some_and(|a| a.repaid < a.total_owed)
         || oracle::is_release_gated(env, id)
         || [

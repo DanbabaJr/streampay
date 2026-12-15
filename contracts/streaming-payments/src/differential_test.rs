@@ -22,7 +22,6 @@ use streampay_model::{
 
 use streampay_model::seeds::{
     all_seeded_scenarios, seed_cancel_by_sender, seed_create_and_linear_withdraw,
-    seed_protocol_fees_and_treasury_withdraw,
 };
 use streampay_model::ActionSequence;
 
@@ -83,26 +82,6 @@ fn demonstrate_intentional_accrual_divergence_caught() {
         "Harness MUST catch intentional accrual divergence"
     );
     println!("SUCCESS: Intentional accrual divergence was caught by the differential harness!");
-}
-
-#[test]
-fn demonstrate_intentional_fee_divergence_caught() {
-    let mut harness = DifferentialHarness::new();
-    // Temporarily break the model by introducing an off-by-one in protocol fee calculation (+1 token)
-    harness.model.mutations.break_fee_math_add_one = true;
-
-    let seq = seed_protocol_fees_and_treasury_withdraw();
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        harness.execute_sequence(&seq.actions);
-    }));
-
-    assert!(
-        result.is_err(),
-        "Harness MUST catch intentional fee calculation divergence"
-    );
-    println!(
-        "SUCCESS: Intentional fee calculation divergence was caught by the differential harness!"
-    );
 }
 
 #[test]

@@ -4,6 +4,13 @@ Loaded by ``generate.py`` when ``sdks/typescript`` is present. It turns the
 spec IR into ``sdks/typescript/src/generated.ts`` (types, ScVal codecs, event
 decoder, the error table read from the canonical catalog) and
 ``sdks/typescript/src/methods.ts`` (one typed method per entrypoint).
+
+The spec covers two contracts: core methods live in ``StreamPayMethods``
+(``METHODS``) and admin methods in ``StreamAdminMethods``
+(``ADMIN_METHODS``), behind the same ``call()`` transport hook. Operations
+that exist on both contracts (``get_condition``, ``is_release_gated``,
+``get_dispute``, ``sender_history``) share one encoder/decoder pair, since
+their signatures agree.
 """
 from __future__ import annotations
 
@@ -30,6 +37,49 @@ ERRORS: list[tuple[int, str]] = []
 def _spec() -> SpecIR:
     assert SPEC is not None, "outputs() must install the spec before rendering"
     return SPEC
+
+
+# Methods of the inner-authorization flow: the beneficiary/operator signatures
+# are verified against a canonical message that commits to the admin
+# contract's address, not the core contract's (see sponsor.rs in the admin
+# crate). The emitted docs carry that note so a signer never targets the
+# wrong contract.
+SPONSOR_SIGNING_METHODS = frozenset(
+    {
+        "sponsored_withdraw",
+        "register_sponsor",
+        "enroll_beneficiary",
+        "rotate_operator_key",
+    }
+)
+SPONSOR_NOTE = (
+    "The signed message commits to the admin contract's address, not the "
+    "core contract's — clients sign for the admin contract after the split."
+)
+
+
+def function_doc(function) -> str:
+    """A function's doc text plus the sponsor note where it applies."""
+    doc = function.doc
+    if function.contract == "admin" and function.name in SPONSOR_SIGNING_METHODS:
+        doc = f"{doc}\n\n{SPONSOR_NOTE}" if doc else SPONSOR_NOTE
+    return doc
+
+
+def codec_functions() -> list:
+    """One entry per distinct operation name, in first-seen spec order.
+
+    ``get_condition`` / ``is_release_gated`` / ``get_dispute`` /
+    ``sender_history`` exist on both contracts with identical arguments and
+    return types, so one encoder/decoder pair serves both; the entry with
+    documentation wins when the two docs differ.
+    """
+    seen: dict[str, object] = {}
+    for function in _spec().functions:
+        existing = seen.get(function.name)
+        if existing is None or (not existing.doc and function.doc):
+            seen[function.name] = function
+    return list(seen.values())
 
 
 def camel(name: str) -> str:
@@ -240,16 +290,27 @@ def generate_generated_ts() -> str:
         f'export const SPEC_FINGERPRINT = "{FINGERPRINT}";',
         f'export const CONTRACT_VERSION = "{spec.contract.version}";',
     ]
+    if spec.admin_contract is not None:
+        lines.append(
+            f'export const ADMIN_CONTRACT_VERSION = "{spec.admin_contract.version}";'
+        )
     for constant in spec.constants:
         lines.append(f"export const {constant.name} = {constant.value};")
     lines.append("")
 
-    lines.append("/** Contract method names, e.g. `METHODS.createStream`. */")
+    lines.append("/** Core contract method names, e.g. `METHODS.createStream`. */")
     lines.append("export const METHODS = {")
-    for function in spec.functions:
+    for function in spec.functions_for("core"):
         lines.append(f'  {camel(function.name)}: "{function.name}",')
     lines.append("} as const;")
     lines.append("")
+    if spec.admin_contract is not None:
+        lines.append("/** Admin contract method names, e.g. `ADMIN_METHODS.splitStream`. */")
+        lines.append("export const ADMIN_METHODS = {")
+        for function in spec.functions_for("admin"):
+            lines.append(f'  {camel(function.name)}: "{function.name}",')
+        lines.append("} as const;")
+        lines.append("")
 
     lines += [
         "export type Int128 = bigint | string;",
@@ -284,10 +345,10 @@ def generate_generated_ts() -> str:
         lines.append("}")
         lines.append("")
 
-    for function in spec.functions:
+    for function in codec_functions():
         if not function.args:
             continue
-        lines.append(jsdoc(function.doc).rstrip())
+        lines.append(jsdoc(function_doc(function)).rstrip())
         lines.append(f"export interface {pascal(function.name)}Args {{")
         for arg in function.args:
             if arg.doc:
@@ -461,7 +522,7 @@ def generate_generated_ts() -> str:
         lines.append("}")
         lines.append("")
 
-    for function in spec.functions:
+    for function in codec_functions():
         name = function.name
         args_type = pascal(name) + "Args"
         encoder = args_encoder_name(name)
@@ -671,6 +732,7 @@ def generate_generated_ts() -> str:
     lines.append("")
 
     lines.append("export interface FunctionSpec {")
+    lines.append('  contract: "core" | "admin";')
     lines.append("  name: string;")
     lines.append("  argNames: readonly string[];")
     lines.append("  argTypes: readonly string[];")
@@ -685,6 +747,7 @@ def generate_generated_ts() -> str:
             json.dumps(type_label(arg.type)) for arg in function.args
         )
         lines.append("  {")
+        lines.append(f'    contract: "{function.contract}",')
         lines.append(f"    name: {json.dumps(function.name)},")
         lines.append(f"    argNames: [{arg_names}],")
         lines.append(f"    argTypes: [{arg_types}],")
@@ -701,14 +764,49 @@ def generate_generated_ts() -> str:
 # --------------------------------------------------------------------------- #
 
 
+def _methods_class(class_name: str, methods_map: str, functions: list) -> list[str]:
+    """One abstract method class over the shared ``call()`` transport hook."""
+    lines = [f"export abstract class {class_name} {{"]
+    lines.append("  protected abstract call<T>(")
+    lines.append("    method: string,")
+    lines.append("    args: xdr.ScVal[],")
+    lines.append("    mutating: boolean,")
+    lines.append("    decode: (value: xdr.ScVal) => T")
+    lines.append("  ): Promise<T>;")
+    lines.append("")
+    for function in functions:
+        name = pascal(function.name)
+        method = camel(function.name)
+        returns = value_type(function.returns)
+        params = f"args: {name}Args" if function.args else ""
+        args_expr = (
+            f"{args_encoder_name(function.name)}(args)"
+            if function.args
+            else f"{args_encoder_name(function.name)}()"
+        )
+        lines.append(jsdoc(function_doc(function), "  ").rstrip())
+        lines.append(f"  {method}({params}): Promise<{returns}> {{")
+        lines.append(
+            f"    return this.call({methods_map}.{method}, {args_expr}, "
+            f"{'true' if function.mutating else 'false'}, {result_decoder_name(function.name)});"
+        )
+        lines.append("  }")
+        lines.append("")
+    lines.append("}")
+    lines.append("")
+    return lines
+
+
 def generate_methods_ts() -> str:
     spec = _spec()
     lines: list[str] = [HEADER.format(fingerprint=FINGERPRINT), ""]
     lines.append('import { xdr } from "@stellar/stellar-sdk";')
     lines.append("")
     imported = ["METHODS"]
+    if spec.admin_contract is not None:
+        imported.append("ADMIN_METHODS")
     type_imports: list[str] = []
-    for function in spec.functions:
+    for function in codec_functions():
         name = pascal(function.name)
         imported.append(args_encoder_name(function.name))
         imported.append(result_decoder_name(function.name))
@@ -749,34 +847,13 @@ def generate_methods_ts() -> str:
     lines.append('} from "./generated.js";')
     lines.append("")
 
-    lines.append("export abstract class StreamPayMethods {")
-    lines.append("  protected abstract call<T>(")
-    lines.append("    method: string,")
-    lines.append("    args: xdr.ScVal[],")
-    lines.append("    mutating: boolean,")
-    lines.append("    decode: (value: xdr.ScVal) => T")
-    lines.append("  ): Promise<T>;")
-    lines.append("")
-    for function in spec.functions:
-        name = pascal(function.name)
-        method = camel(function.name)
-        returns = value_type(function.returns)
-        params = f"args: {name}Args" if function.args else ""
-        args_expr = (
-            f"{args_encoder_name(function.name)}(args)"
-            if function.args
-            else f"{args_encoder_name(function.name)}()"
+    lines += _methods_class(
+        "StreamPayMethods", "METHODS", list(spec.functions_for("core"))
+    )
+    if spec.admin_contract is not None:
+        lines += _methods_class(
+            "StreamAdminMethods", "ADMIN_METHODS", list(spec.functions_for("admin"))
         )
-        lines.append(jsdoc(function.doc, "  ").rstrip())
-        lines.append(f"  {method}({params}): Promise<{returns}> {{")
-        lines.append(
-            f"    return this.call(METHODS.{method}, {args_expr}, "
-            f"{'true' if function.mutating else 'false'}, {result_decoder_name(function.name)});"
-        )
-        lines.append("  }")
-        lines.append("")
-    lines.append("}")
-    lines.append("")
     return "\n".join(lines)
 
 

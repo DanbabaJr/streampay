@@ -160,6 +160,11 @@ class Function:
     error: str | None
     mutating: bool
     doc: str = ""
+    # Which contract exposes this entrypoint: "core" (StreamingPayments) or
+    # "admin" (StreamAdmin). Names may repeat across contracts
+    # (``get_condition`` is a view on both); the (contract, name) pair is the
+    # identity, and emitters dedupe the shared codecs by name.
+    contract: str = "core"
 
 
 @dataclass(frozen=True)
@@ -191,14 +196,23 @@ class SpecIR:
     unions: tuple[UnionType, ...]
     events: tuple[Event, ...]
     fingerprint: str
+    # The admin contract, when the spec covers the split surface. ``None``
+    # only for synthetic single-contract specs in tests.
+    admin_contract: Contract | None = None
 
     @property
     def read_functions(self) -> tuple[Function, ...]:
         return tuple(function for function in self.functions if not function.mutating)
 
-    def function(self, name: str) -> Function:
+    def functions_for(self, contract: str) -> tuple[Function, ...]:
+        """Operations exposed by one contract, in spec order."""
+        if contract not in ("core", "admin"):
+            raise SpecError(f"unknown contract {contract!r}")
+        return tuple(function for function in self.functions if function.contract == contract)
+
+    def function(self, name: str, contract: str | None = None) -> Function:
         for function in self.functions:
-            if function.name == name:
+            if function.name == name and (contract is None or function.contract == contract):
                 return function
         raise KeyError(name)
 
@@ -387,7 +401,7 @@ def _struct(value: Any, label: str) -> StructType:
 
 
 def _function(value: Any, label: str) -> Function:
-    entry = _mapping(value, label, {"name", "args", "returns", "mutating"}, {"doc", "error"})
+    entry = _mapping(value, label, {"name", "args", "returns", "mutating"}, {"doc", "error", "contract"})
     name = _name(entry["name"], f"{label}.name", _SNAKE)
     args = tuple(_field(raw, f"{label}.args[{index}]") for index, raw in enumerate(_list(entry["args"], f"{label}.args")))
     _unique([arg.name for arg in args], f"argument in {name}")
@@ -399,7 +413,10 @@ def _function(value: Any, label: str) -> Function:
     error = entry.get("error")
     if error is not None:
         error = _string(error, f"{label}.error")
-    return Function(name, args, _type(entry["returns"], f"{label}.returns"), error, entry["mutating"], _doc(entry, label))
+    contract = entry.get("contract", "core")
+    if contract not in ("core", "admin"):
+        raise SpecError(f"{label}.contract must be 'core' or 'admin'")
+    return Function(name, args, _type(entry["returns"], f"{label}.returns"), error, entry["mutating"], _doc(entry, label), contract)
 
 
 def _event(value: Any, label: str) -> Event:
@@ -432,6 +449,7 @@ def parse_spec(value: SpecIR | Mapping[str, Any] | str | bytes) -> SpecIR:
         value,
         "spec",
         {"schema", "generator", "contract", "constants", "functions", "structs", "enums", "unions", "events"},
+        {"admin_contract"},
     )
     schema = _string(raw["schema"], "spec.schema")
     if schema not in SUPPORTED_SCHEMAS:
@@ -440,10 +458,19 @@ def parse_spec(value: SpecIR | Mapping[str, Any] | str | bytes) -> SpecIR:
     if generator != "sdks/generator/generate.py":
         raise SpecError(f"unexpected spec generator {generator!r}")
 
-    contract_raw = _mapping(raw["contract"], "spec.contract", {"name", "crate", "version", "description"})
-    contract = Contract(*(_string(contract_raw[key], f"spec.contract.{key}") for key in ("name", "crate", "version", "description")))
-    if not contract.version:
-        raise SpecError("spec.contract.version cannot be empty")
+    def _contract(raw_contract: Any, label: str) -> Contract:
+        entry = _mapping(raw_contract, label, {"name", "crate", "version", "description"})
+        contract = Contract(*(_string(entry[key], f"{label}.{key}") for key in ("name", "crate", "version", "description")))
+        if not contract.version:
+            raise SpecError(f"{label}.version cannot be empty")
+        return contract
+
+    contract = _contract(raw["contract"], "spec.contract")
+    admin_contract = (
+        _contract(raw["admin_contract"], "spec.admin_contract")
+        if raw.get("admin_contract") is not None
+        else None
+    )
 
     constants_raw = raw["constants"]
     if not isinstance(constants_raw, Mapping):
@@ -455,10 +482,12 @@ def parse_spec(value: SpecIR | Mapping[str, Any] | str | bytes) -> SpecIR:
     unions = tuple(_union(item, f"spec.unions[{index}]") for index, item in enumerate(_list(raw["unions"], "spec.unions")))
     events = tuple(_event(item, f"spec.events[{index}]") for index, item in enumerate(_list(raw["events"], "spec.events")))
 
-    _unique([item.name for item in functions], "operation")
+    _unique([(item.contract, item.name) for item in functions], "operation")
     _unique([item.name for item in structs + enums + unions], "type")
     _unique([item.name for item in events], "event name")
     _unique([item.topic for item in events], "event topic")
+    if any(function.contract == "admin" for function in functions) and admin_contract is None:
+        raise SpecError("spec has admin operations but no admin_contract block")
     known = {item.name for item in structs + enums + unions}
 
     def check_type(
@@ -513,7 +542,7 @@ def parse_spec(value: SpecIR | Mapping[str, Any] | str | bytes) -> SpecIR:
         for field in event.topic_fields + event.data_fields:
             check_type(field.type, f"event {event.name}.{field.name}", allow_void=False)
 
-    return SpecIR(schema, generator, contract, constants, functions, structs, enums, unions, events, spec_fingerprint(raw))
+    return SpecIR(schema, generator, contract, constants, functions, structs, enums, unions, events, spec_fingerprint(raw), admin_contract)
 
 
 def load_spec(path: Path = SPEC_PATH) -> SpecIR:

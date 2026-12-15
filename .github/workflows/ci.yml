@@ -399,7 +399,15 @@ jobs:
         run: npm run test:sdk:generator
 
       - name: Python SDK and shared conformance vectors
-        run: npm run test:sdk:python
+        # The tests import the installed `streampay_readonly` package
+        # (src/streampay mapped to that name by pyproject.toml), which does
+        # not exist in the source tree — install it first, mirroring the
+        # [sdk:conformance] block below. Without this the step fails with
+        # ModuleNotFoundError; on main it was never reached because the job
+        # died at the unit tests first, so the gap stayed latent.
+        run: |
+          python3 -m pip install ./sdks/python
+          npm run test:sdk:python
 
       - name: TypeScript SDK typecheck and tests
         run: |

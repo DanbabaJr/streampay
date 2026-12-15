@@ -21,6 +21,7 @@ from typing import Any, Callable, Protocol
 from ._generated import (
     MAX_PAGE_SIZE,
     METHODS,
+    AdminReadOnlyMethods,
     CancelStreamArgs,
     CreateStreamArgs,
     ReadOnlyMethods,
@@ -94,6 +95,7 @@ class Client(ReadOnlyMethods):
         self,
         contract_id: str,
         *,
+        admin_contract_id: str | None = None,
         rpc_url: str = TESTNET_RPC_URL,
         network_passphrase: str = TESTNET_PASSPHRASE,
         signer: Any | None = None,
@@ -104,6 +106,7 @@ class Client(ReadOnlyMethods):
         if not contract_id:
             raise ValueError("contract_id is required")
         self.contract_id = contract_id
+        self.admin_contract_id = admin_contract_id
         self.rpc_url = rpc_url
         self.network_passphrase = network_passphrase
         self.signer = signer
@@ -111,6 +114,24 @@ class Client(ReadOnlyMethods):
         self.poll_interval = poll_interval
         self.poll_timeout = poll_timeout
         self._request_id = 0
+        self._admin: _AdminClient | None = None
+
+    @property
+    def admin(self) -> "_AdminClient":
+        """Typed admin-contract reads, bound to ``admin_contract_id``.
+
+        Raises unless the client was constructed with ``admin_contract_id``:
+        an admin read against the core contract id would silently target the
+        wrong contract.
+        """
+        if self.admin_contract_id is None:
+            raise StreamPayError(
+                "admin_contract_id is required for admin methods",
+                FailureKind.TRANSPORT,
+            )
+        if self._admin is None:
+            self._admin = _AdminClient(self, self.admin_contract_id)
+        return self._admin
 
     # ------------------------------------------------------------------ RPC
     def _rpc(self, method: str, params: dict[str, Any]) -> Any:
@@ -170,9 +191,18 @@ class Client(ReadOnlyMethods):
 
     # ------------------------------------------------------------- plumbing
     def _read(self, method: str, args: list[ScVal], decode: Callable[[Any], Any]) -> Any:
+        return self._read_from(self.contract_id, method, args, decode)
+
+    def _read_from(
+        self,
+        contract_id: str,
+        method: str,
+        args: list[ScVal],
+        decode: Callable[[Any], Any],
+    ) -> Any:
         envelope = build_invoke_envelope(
             source=_DUMMY_SOURCE,
-            contract=self.contract_id,
+            contract=contract_id,
             function=method,
             args=args,
             fee=100,
@@ -187,6 +217,15 @@ class Client(ReadOnlyMethods):
     def _write(
         self, method: str, args: list[ScVal], decode: Callable[[Any], Any]
     ) -> Any:
+        return self._write_to(self.contract_id, method, args, decode)
+
+    def _write_to(
+        self,
+        contract_id: str,
+        method: str,
+        args: list[ScVal],
+        decode: Callable[[Any], Any],
+    ) -> Any:
         signer = self.signer
         if signer is None:
             raise StreamPayError(
@@ -196,7 +235,7 @@ class Client(ReadOnlyMethods):
         sequence = self._account_sequence(public_key)
         envelope = build_invoke_envelope(
             source=public_key,
-            contract=self.contract_id,
+            contract=contract_id,
             function=method,
             args=args,
             fee=1_000_000,
@@ -299,6 +338,23 @@ class Client(ReadOnlyMethods):
                 # A stale index entry must not hide the rest of the portfolio.
                 continue
         return streams
+
+
+class _AdminClient(AdminReadOnlyMethods):
+    """Admin-contract reads over a :class:`Client`'s RPC plumbing.
+
+    Only reads: the legacy client's hand-written writes cover a small core
+    subset, and the admin surface stays read-only here for the same reason.
+    """
+
+    def __init__(self, client: Client, contract_id: str) -> None:
+        self._client = client
+        self.contract_id = contract_id
+
+    def _read(
+        self, method: str, args: list[ScVal], decode: Callable[[Any], Any]
+    ) -> Any:
+        return self._client._read_from(self.contract_id, method, args, decode)
 
 
 # Re-exported so callers can encode one-off arguments without importing xdr.

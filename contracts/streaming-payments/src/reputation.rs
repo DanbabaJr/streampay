@@ -100,9 +100,11 @@
 //!
 //! Stored records sit under [`ReputationDataKey`], in keys separate from
 //! the stream keys (the `dispute.rs` pattern), so the stream record wire
-//! format never changes. No new [`crate::errors::StreamError`] codes are
+//! format never changes. No new [`streampay_types::StreamError`] codes are
 //! added: recording is internal and infallible, and the reads return a
 //! default (zero) record for unknown addresses instead of reverting.
+
+pub use streampay_types::{ReputationRecord, ReputationView};
 
 use soroban_sdk::{contracttype, Address, Env};
 
@@ -136,121 +138,6 @@ pub const DECAY_WINDOW_SECONDS: u64 = 180 * 24 * 60 * 60;
 /// oldest ones, and the score's per-source caps saturate long before 256
 /// qualifying completions in the overwhelming majority of histories.
 pub const MAX_DERIVATION_SCAN: u32 = 256;
-
-#[cfg_attr(
-    not(target_family = "wasm"),
-    doc = " Accumulated reputation counters for one address."
-)]
-#[cfg_attr(not(target_family = "wasm"), doc = "")]
-#[cfg_attr(
-    not(target_family = "wasm"),
-    doc = " Field order and names are the storage wire format for the *stored*"
-)]
-#[cfg_attr(
-    not(target_family = "wasm"),
-    doc = " record; only append fields. What [`get_record`] returns is a merge: the"
-)]
-#[cfg_attr(
-    not(target_family = "wasm"),
-    doc = " stored record carries the dispute counters plus the completion"
-)]
-#[cfg_attr(
-    not(target_family = "wasm"),
-    doc = " contributions archived by `sweep_stream`, and the completion counters"
-)]
-#[cfg_attr(
-    not(target_family = "wasm"),
-    doc = " of streams that still exist are derived live and added in (see the"
-)]
-#[cfg_attr(
-    not(target_family = "wasm"),
-    doc = " module's Cost section). Counters are aggregates, never a history list."
-)]
-#[contracttype]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReputationRecord {
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Streams that ran to full settlement with this address as a party."
-    )]
-    pub completed_streams: u32,
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Completed streams this address funded that had been topped up at"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " least once before settling (sender-side refill reliability)."
-    )]
-    pub refilled_completions: u32,
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Disputes resolved in this address's favour."
-    )]
-    pub disputes_won: u32,
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Disputes resolved against this address."
-    )]
-    pub disputes_lost: u32,
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Total value settled across this address's completed streams."
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Informational (auditing/integrator display); never scored directly,"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " so inflating stream sizes cannot inflate the score."
-    )]
-    pub settled_total: i128,
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Ledger timestamp of the last scored outcome. Drives decay."
-    )]
-    pub last_activity: u64,
-}
-
-impl ReputationRecord {
-    pub fn zero() -> Self {
-        ReputationRecord {
-            completed_streams: 0,
-            refilled_completions: 0,
-            disputes_won: 0,
-            disputes_lost: 0,
-            settled_total: 0,
-            last_activity: 0,
-        }
-    }
-}
-
-#[cfg_attr(
-    not(target_family = "wasm"),
-    doc = " What the integrator-facing read returns: the merged counters plus the"
-)]
-#[cfg_attr(
-    not(target_family = "wasm"),
-    doc = " score as of the current ledger time (raw and decayed)."
-)]
-#[contracttype]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReputationView {
-    pub record: ReputationRecord,
-    #[cfg_attr(not(target_family = "wasm"), doc = " Score before inactivity decay.")]
-    pub raw_score: u32,
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " Score after inactivity decay at the current ledger timestamp. This"
-    )]
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        doc = " is the value access gates should use."
-    )]
-    pub score: u32,
-}
-
 #[cfg_attr(
     not(target_family = "wasm"),
     doc = " Storage keys for reputation state, kept separate from the stream keys"

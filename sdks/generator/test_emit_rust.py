@@ -68,6 +68,29 @@ class RustEmitterTest(unittest.TestCase):
                     f'pub const {name.upper()}: &str = "{name}";', self.generated
                 )
 
+    def test_admin_read_operations_live_in_the_admin_client(self) -> None:
+        admin_reads = [f for f in self.read_only if f.get("contract", "core") == "admin"]
+        core_reads = [f for f in self.read_only if f.get("contract", "core") == "core"]
+        self.assertEqual(len(admin_reads), 25)
+        self.assertEqual(len(core_reads), 30)
+        self.assertIn("pub struct AdminReadClient<T> {", self.generated)
+        admin_impl = self.generated.split(
+            "impl<T: crate::ReadTransport> AdminReadClient<T> {", 1
+        )[1]
+        for function in admin_reads:
+            with self.subTest(operation=function["name"]):
+                self.assertIn(f"    pub fn {function['name']}(", admin_impl)
+        # Shared names exist on both contracts, but their method-name consts
+        # and codecs are emitted once.
+        for name in ("get_condition", "is_release_gated", "get_dispute", "sender_history"):
+            with self.subTest(operation=name):
+                self.assertEqual(
+                    self.generated.count(f'pub const {name.upper()}: &str = "{name}";'),
+                    1,
+                )
+                self.assertEqual(self.generated.count(f"pub fn {name}_args("), 1)
+                self.assertEqual(self.generated.count(f"pub fn decode_{name}_result("), 1)
+
     def test_generated_identifiers_are_declared_once(self) -> None:
         # Top-level items only: `impl` blocks legitimately repeat method names
         # (`from_scval`, `name`, `ALL`) across types.

@@ -18,7 +18,7 @@
 //! the error it returns (the `#[cfg(test)]` trace is the only overhead, and it
 //! disappears entirely in the Wasm build).
 
-use crate::errors::StreamError;
+use streampay_types::StreamError;
 
 /// Whether a rejection branch is expected to be reachable at runtime.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -149,14 +149,6 @@ pub enum Branch {
     // ------------------------------------------------------------ policy
     /// `create_stream`: asset is not on the policy allowlist.
     PolicyAssetNotAllowed,
-    /// `policy_execute_asset`: timelock delay has not elapsed.
-    PolicyTimelockNotElapsed,
-    /// `policy_execute_asset`: no change queued for the asset.
-    PolicyNoQueuedChange,
-    /// policy admin entrypoints called before initialization.
-    PolicyNotInitialized,
-    /// `policy_accept_handoff` / `policy_cancel_handoff`: no handoff pending.
-    PolicyNoPendingHandoff,
     // ---------------------------------------------------- create_streams_batch
     /// `create_streams_batch`: entries is empty.
     CreateBatchEmpty,
@@ -250,38 +242,13 @@ pub enum Branch {
     // ------------------------------------------------------------ governance
     // Issue #119: admin actions behind the two-key timelock. Named after the
     // rule that refuses the call, because the rule *is* the security property.
-    /// A governance entrypoint called before the signer set was bootstrapped.
-    GovernanceNotInitialized,
-    /// `governance_bootstrap` on a contract that already has a signer set.
+    /// `set_admin_contract` on a contract that already has an admin wired.
     GovernanceAlreadyInitialized,
-    /// The caller is not in the signer set.
-    NotGovernanceSigner,
-    /// A proposed signer set lists the same address twice — one key in two slots.
-    GovernanceDuplicateSigner,
-    /// A proposed signer set is empty.
-    GovernanceSignerSetEmpty,
-    /// A proposed signer set exceeds MAX_SIGNERS.
-    GovernanceTooManySigners,
-    /// A proposed signer set cannot supply two distinct signatures.
-    GovernanceSignersNotDistinct,
-    /// No proposal is stored under the supplied id.
-    GovernanceProposalNotFound,
-    /// `governance_execute`: the veto window is still open.
-    GovernanceVetoWindowOpen,
-    /// `governance_veto`: the veto window has closed.
-    GovernanceVetoWindowClosed,
-    /// A configured veto window below MIN_VETO_WINDOW_SECONDS.
-    GovernanceVetoWindowTooShort,
-    /// The proposal was vetoed and is dead.
-    GovernanceAlreadyVetoed,
-    /// The proposal has already been executed.
-    GovernanceAlreadyExecuted,
-    /// `governance_sign`: this address already signed the proposal.
-    GovernanceDuplicateSignature,
-    /// `governance_execute`: not enough distinct, still-current signatures.
-    GovernanceSignaturesInsufficient,
-    /// A migrated admin entry point called directly after bootstrap.
+    /// A migrated admin entry point called directly after the admin contract
+    /// was wired.
     GovernanceTimelockRequired,
+    /// `admin_apply`: the caller is not the wired admin contract.
+    AdminApplyNotAdmin,
     // ---------------------------------------------- rate renegotiation
     /// `propose_rate_change`: the caller is neither the sender nor the
     /// recipient.
@@ -463,7 +430,7 @@ impl Branch {
     /// Every branch, in declaration order. The matrix test walks this list and
     /// the coverage test requires each [`StreamError`] variant to be produced by
     /// one of these (or retired).
-    pub const ALL: [Branch; 191] = [
+    pub const ALL: [Branch; 174] = [
         Branch::CreateDepositNonPositive,
         Branch::CreateStartTimeInPast,
         Branch::CreateInvalidTimeRange,
@@ -518,10 +485,6 @@ impl Branch {
         Branch::SenderRefundFailed,
         Branch::TreasuryPayoutFailed,
         Branch::PolicyAssetNotAllowed,
-        Branch::PolicyTimelockNotElapsed,
-        Branch::PolicyNoQueuedChange,
-        Branch::PolicyNotInitialized,
-        Branch::PolicyNoPendingHandoff,
         Branch::CreateBatchEmpty,
         Branch::CreateBatchTooLarge,
         Branch::ContractFrozen,
@@ -561,22 +524,9 @@ impl Branch {
         Branch::OwnershipProposalExpired,
         Branch::NoPendingOwnership,
         Branch::CancelProposalNotProposer,
-        Branch::GovernanceNotInitialized,
         Branch::GovernanceAlreadyInitialized,
-        Branch::NotGovernanceSigner,
-        Branch::GovernanceDuplicateSigner,
-        Branch::GovernanceSignerSetEmpty,
-        Branch::GovernanceTooManySigners,
-        Branch::GovernanceSignersNotDistinct,
-        Branch::GovernanceProposalNotFound,
-        Branch::GovernanceVetoWindowOpen,
-        Branch::GovernanceVetoWindowClosed,
-        Branch::GovernanceVetoWindowTooShort,
-        Branch::GovernanceAlreadyVetoed,
-        Branch::GovernanceAlreadyExecuted,
-        Branch::GovernanceDuplicateSignature,
-        Branch::GovernanceSignaturesInsufficient,
         Branch::GovernanceTimelockRequired,
+        Branch::AdminApplyNotAdmin,
         Branch::RateProposeNotAuthorized,
         Branch::RateProposalAmountNonPositive,
         Branch::RateProposalWindowElapsed,
@@ -670,14 +620,12 @@ impl Branch {
             Branch::WithdrawAmountNonPositive | Branch::WithdrawAmountExceedsAvailable => {
                 &["withdraw"]
             }
-            Branch::WithdrawMaxNothingToWithdraw => {
-                &["withdraw_max", "withdraw_many", "withdraw_all"]
-            }
+            Branch::WithdrawMaxNothingToWithdraw => &["withdraw_max", "withdraw_many"],
             Branch::WithdrawManyEmpty
             | Branch::WithdrawManyTooLarge
             | Branch::WithdrawManyDuplicateIds => &["withdraw_many"],
-            Branch::WithdrawManyNotStreamRecipient => &["withdraw_many", "withdraw_all"],
-            Branch::WithdrawManyTotalOverflow => &["withdraw_many", "withdraw_all"],
+            Branch::WithdrawManyNotStreamRecipient => &["withdraw_many"],
+            Branch::WithdrawManyTotalOverflow => &["withdraw_many"],
             Branch::CancelStreamNotCancellable | Branch::CancelStreamNotAuthorized => {
                 &["cancel_stream"]
             }
@@ -694,7 +642,6 @@ impl Branch {
                 "withdraw",
                 "withdraw_max",
                 "withdraw_many",
-                "withdraw_all",
                 "cancel_stream",
                 "top_up",
                 "raise_dispute",
@@ -723,7 +670,6 @@ impl Branch {
                 "withdraw",
                 "withdraw_max",
                 "withdraw_many",
-                "withdraw_all",
                 "cancel_stream",
                 "top_up",
                 "raise_dispute",
@@ -753,18 +699,13 @@ impl Branch {
                 "withdraw",
                 "withdraw_max",
                 "withdraw_many",
-                "withdraw_all",
                 "cancel_stream",
                 "sponsored_withdraw",
                 "accept_rate_change",
             ],
-            Branch::AvailableBalanceOverflow => &[
-                "available",
-                "withdraw",
-                "withdraw_max",
-                "withdraw_many",
-                "withdraw_all",
-            ],
+            Branch::AvailableBalanceOverflow => {
+                &["available", "withdraw", "withdraw_max", "withdraw_many"]
+            }
             Branch::CancelSplitOverflow => &["cancel_stream"],
             Branch::SetFeeRateTooHigh => &["set_fee_bps"],
             Branch::GovernorNotAllowed => &[
@@ -789,7 +730,6 @@ impl Branch {
                 "withdraw",
                 "withdraw_max",
                 "withdraw_many",
-                "withdraw_all",
                 "sponsored_withdraw",
             ],
             // ----------------------------------------------------- sponsor module
@@ -808,10 +748,14 @@ impl Branch {
                 "execute_scheduled",
                 "cancel_scheduled",
                 "reclaim_expired",
+                "admin_consume_legacy_intent",
             ],
-            Branch::IntentNotPending => {
-                &["execute_scheduled", "cancel_scheduled", "reclaim_expired"]
-            }
+            Branch::IntentNotPending => &[
+                "execute_scheduled",
+                "cancel_scheduled",
+                "reclaim_expired",
+                "admin_consume_legacy_intent",
+            ],
             Branch::IntentNotYetExecutable
             | Branch::IntentExpired
             | Branch::IntentParamsMismatch => &["execute_scheduled"],
@@ -820,35 +764,18 @@ impl Branch {
             Branch::IntentNotExpired => &["reclaim_expired"],
             Branch::CreateDepositTransferFailed => &["create_stream", "create_streams"],
             Branch::TopUpTransferFailed => &["top_up"],
-            Branch::RecipientPayoutFailed => &[
-                "withdraw",
-                "withdraw_max",
-                "withdraw_many",
-                "withdraw_all",
-                "cancel_stream",
-            ],
+            Branch::RecipientPayoutFailed => {
+                &["withdraw", "withdraw_max", "withdraw_many", "cancel_stream"]
+            }
             Branch::SenderRefundFailed => &["cancel_stream"],
             Branch::TreasuryPayoutFailed => &["withdraw_treasury"],
             Branch::PolicyAssetNotAllowed => &["create_stream", "create_streams"],
-            Branch::PolicyTimelockNotElapsed | Branch::PolicyNoQueuedChange => {
-                &["policy_execute_asset"]
-            }
-            Branch::PolicyNotInitialized => &[
-                "policy_execute_asset",
-                "policy_propose_asset",
-                "policy_propose_handoff",
-                "policy_accept_handoff",
-                "policy_cancel_handoff",
-                "policy_set_timelock_delay",
-            ],
-            Branch::PolicyNoPendingHandoff => &["policy_accept_handoff", "policy_cancel_handoff"],
             Branch::ContractFrozen => &[
                 "create_stream",
                 "create_streams",
                 "withdraw",
                 "withdraw_max",
                 "withdraw_many",
-                "withdraw_all",
                 "cancel_stream",
                 "top_up",
                 "propose_ownership_transfer",
@@ -913,49 +840,14 @@ impl Branch {
             }
             Branch::CancelProposalNotProposer => &["cancel_ownership_transfer"],
             // ------------------------------------------------------------ governance
-            Branch::GovernanceNotInitialized => &[
-                "governance_propose",
-                "governance_sign",
-                "governance_veto",
-                "governance_execute",
-            ],
-            Branch::GovernanceAlreadyInitialized => &["governance_bootstrap"],
-            Branch::NotGovernanceSigner => {
-                &["governance_propose", "governance_sign", "governance_veto"]
-            }
-            Branch::GovernanceDuplicateSigner
-            | Branch::GovernanceSignerSetEmpty
-            | Branch::GovernanceTooManySigners
-            | Branch::GovernanceSignersNotDistinct => &[
-                "governance_bootstrap",
-                "governance_propose",
-                "governance_execute",
-            ],
-            Branch::GovernanceVetoWindowTooShort => &["governance_bootstrap", "governance_propose"],
-            Branch::GovernanceProposalNotFound => {
-                &["governance_sign", "governance_veto", "governance_execute"]
-            }
-            Branch::GovernanceVetoWindowOpen | Branch::GovernanceSignaturesInsufficient => {
-                &["governance_execute"]
-            }
-            Branch::GovernanceVetoWindowClosed => &["governance_veto"],
-            Branch::GovernanceAlreadyVetoed => {
-                &["governance_sign", "governance_veto", "governance_execute"]
-            }
-            Branch::GovernanceAlreadyExecuted => {
-                &["governance_sign", "governance_veto", "governance_execute"]
-            }
-            Branch::GovernanceDuplicateSignature => &["governance_sign"],
+            Branch::GovernanceAlreadyInitialized => &["set_admin_contract"],
+            Branch::AdminApplyNotAdmin => &["admin_apply", "admin_consume_legacy_intent"],
             Branch::GovernanceTimelockRequired => &[
-                "set_fee_bps",
-                "nominate_governor",
-                "withdraw_treasury",
                 "set_stream_policy",
-                "set_frozen",
-                "propose_upgrade",
-                "execute_upgrade",
                 "migrate_storage",
                 "set_oracle_config",
+                "migration_begin_export",
+                "migration_begin_import",
             ],
             // ---------------------------------------------- rate renegotiation
             Branch::RateProposeNotAuthorized
@@ -995,7 +887,6 @@ impl Branch {
                 "withdraw",
                 "withdraw_max",
                 "withdraw_many",
-                "withdraw_all",
                 "cancel_stream",
                 "top_up",
                 "sponsored_withdraw",
@@ -1123,10 +1014,6 @@ impl Branch {
             Branch::SenderRefundFailed => StreamError::SenderRefundFailed,
             Branch::TreasuryPayoutFailed => StreamError::TreasuryPayoutFailed,
             Branch::PolicyAssetNotAllowed => StreamError::PolicyAssetNotAllowed,
-            Branch::PolicyTimelockNotElapsed => StreamError::PolicyTimelockNotElapsed,
-            Branch::PolicyNoQueuedChange => StreamError::PolicyNoQueuedChange,
-            Branch::PolicyNotInitialized => StreamError::PolicyNotInitialized,
-            Branch::PolicyNoPendingHandoff => StreamError::PolicyNoPendingHandoff,
             Branch::CreateBatchEmpty => StreamError::BatchEmpty,
             Branch::CreateBatchTooLarge => StreamError::BatchTooLarge,
             Branch::ContractFrozen => StreamError::ContractFrozen,
@@ -1192,24 +1079,9 @@ impl Branch {
             Branch::PauseAlreadyPaused | Branch::ResumeNotPaused => {
                 StreamError::InvalidPauseTransition
             }
-            Branch::GovernanceNotInitialized => StreamError::GovernanceNotInitialized,
             Branch::GovernanceAlreadyInitialized => StreamError::GovernanceAlreadyInitialized,
-            Branch::NotGovernanceSigner => StreamError::NotGovernanceSigner,
-            Branch::GovernanceDuplicateSigner => StreamError::GovernanceDuplicateSigner,
-            Branch::GovernanceSignerSetEmpty => StreamError::GovernanceSignerSetEmpty,
-            Branch::GovernanceTooManySigners => StreamError::GovernanceTooManySigners,
-            Branch::GovernanceSignersNotDistinct => StreamError::GovernanceSignersNotDistinct,
-            Branch::GovernanceProposalNotFound => StreamError::GovernanceProposalNotFound,
-            Branch::GovernanceVetoWindowOpen => StreamError::GovernanceVetoWindowOpen,
-            Branch::GovernanceVetoWindowClosed => StreamError::GovernanceVetoWindowClosed,
-            Branch::GovernanceVetoWindowTooShort => StreamError::GovernanceVetoWindowTooShort,
-            Branch::GovernanceAlreadyVetoed => StreamError::GovernanceAlreadyVetoed,
-            Branch::GovernanceAlreadyExecuted => StreamError::GovernanceAlreadyExecuted,
-            Branch::GovernanceDuplicateSignature => StreamError::GovernanceDuplicateSignature,
-            Branch::GovernanceSignaturesInsufficient => {
-                StreamError::GovernanceSignaturesInsufficient
-            }
             Branch::GovernanceTimelockRequired => StreamError::GovernanceTimelockRequired,
+            Branch::AdminApplyNotAdmin => StreamError::NotAuthorized,
             Branch::SchemaVersionUnsupported => StreamError::SchemaVersionUnsupported,
             Branch::SenderTransferNotFound => StreamError::SenderTransferNotFound,
             Branch::SenderTransferExpired => StreamError::SenderTransferExpired,
@@ -1380,12 +1252,6 @@ impl Branch {
             Branch::PolicyAssetNotAllowed => {
                 "the asset is not permitted by the policy module allowlist"
             }
-            Branch::PolicyTimelockNotElapsed => {
-                "the timelock delay has not elapsed for this queued policy change"
-            }
-            Branch::PolicyNoQueuedChange => "no policy change is queued for the specified asset",
-            Branch::PolicyNotInitialized => "the policy module has not been initialized",
-            Branch::PolicyNoPendingHandoff => "no admin handoff proposal is pending",
             Branch::CreateBatchEmpty => "entries is empty",
             Branch::CreateBatchTooLarge => "entries length exceeds MAX_BATCH",
             Branch::ContractFrozen => "the contract is frozen for maintenance or upgrade",
@@ -1526,42 +1392,13 @@ impl Branch {
             Branch::PauseAlreadyPaused => "the stream is already paused",
             Branch::ResumeNotPaused => "the stream is not paused",
             // ------------------------------------------------------------ governance
-            Branch::GovernanceNotInitialized => {
-                "the governance signer set has not been bootstrapped"
-            }
             Branch::GovernanceAlreadyInitialized => {
-                "governance_bootstrap was called but a signer set already exists"
-            }
-            Branch::NotGovernanceSigner => "the caller is not a member of the signer set",
-            Branch::GovernanceDuplicateSigner => {
-                "the signer set lists the same address twice (one key in two slots)"
-            }
-            Branch::GovernanceSignerSetEmpty => "the signer set is empty",
-            Branch::GovernanceTooManySigners => "the signer set exceeds MAX_SIGNERS",
-            Branch::GovernanceSignersNotDistinct => {
-                "the signer set holds fewer than two distinct keys"
-            }
-            Branch::GovernanceProposalNotFound => "no proposal is stored under the id",
-            Branch::GovernanceVetoWindowOpen => {
-                "execution was attempted before the veto window closed"
-            }
-            Branch::GovernanceVetoWindowClosed => {
-                "a veto was attempted after the veto window closed"
-            }
-            Branch::GovernanceVetoWindowTooShort => {
-                "the veto window is shorter than MIN_VETO_WINDOW_SECONDS"
-            }
-            Branch::GovernanceAlreadyVetoed => "the proposal was vetoed and is dead",
-            Branch::GovernanceAlreadyExecuted => "the proposal has already been executed",
-            Branch::GovernanceDuplicateSignature => {
-                "this address already signed the proposal; execution needs two distinct keys"
-            }
-            Branch::GovernanceSignaturesInsufficient => {
-                "fewer than the required distinct, still-current signatures are recorded"
+                "set_admin_contract was called but an admin contract is already wired"
             }
             Branch::GovernanceTimelockRequired => {
-                "the action requires an executed governance proposal now that governance is bootstrapped"
+                "the action requires an executed governance proposal now that the admin contract is wired"
             }
+            Branch::AdminApplyNotAdmin => "the caller is not the wired admin contract",
             Branch::SchemaVersionUnsupported => {
                 "the stored record carries a layout version this build does not understand"
             }

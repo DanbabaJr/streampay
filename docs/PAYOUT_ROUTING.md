@@ -140,7 +140,7 @@ only emit `HookFailed`. The recipient can always call `unregister_hook`.
 
 ## Known limits (documented, not fixed)
 
-- `cancel_stream` payouts and `withdraw_all`'s aggregated transfer do not call
+- `cancel_stream` payouts and `withdraw_many`'s per-stream transfers do not call
   the Withdraw hook, so they land at the recipient's own address.
 - Receivables advances: the hook amount is the gross claim, while a lender
   intercept pays part of it to the lender. `propose` and `confirm` reject a

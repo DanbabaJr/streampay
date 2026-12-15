@@ -87,18 +87,60 @@ class IRParsingTest(unittest.TestCase):
     def test_canonical_spec_counts_and_fingerprint(self) -> None:
         spec = ir.load_spec()
         self.assertEqual(spec.schema, "streampay-spec/v3")
-        self.assertEqual(len(spec.functions), 136)
-        self.assertEqual(len(spec.read_functions), 44)
+        self.assertEqual(len(spec.functions), 166)
+        self.assertEqual(len(spec.functions_for("core")), 91)
+        self.assertEqual(len(spec.functions_for("admin")), 75)
+        self.assertEqual(len(spec.read_functions), 55)
         self.assertEqual(len(spec.structs), 45)
         self.assertEqual(len(spec.enums), 8)
-        self.assertEqual(len(spec.unions), 3)
+        self.assertEqual(len(spec.unions), 4)
         self.assertEqual(len(spec.events), 71)
-        self.assertEqual(len(spec.constants), 41)
+        self.assertEqual(len(spec.constants), 44)
         self.assertEqual(
             spec.fingerprint,
-            "a8f57f714c63aef15611f45fae838ea739f7987260778d78dda41847cbb800bc",
+            "401c399bea3b989bd4f4f492e659c72f24905965ac458bfb5d36e7bde58479f5",
         )
         self.assertIs(ir.parse_spec(spec), spec)
+
+    def test_contract_tag_and_admin_contract_block(self) -> None:
+        raw = minimal_spec()
+        raw["admin_contract"] = {
+            "name": "DemoAdmin",
+            "crate": "demo-admin",
+            "version": "0.1.0",
+            "description": "Synthetic admin contract.",
+        }
+        admin_fn = copy.deepcopy(raw["functions"][0])
+        admin_fn["name"] = "read_admin_demo"
+        admin_fn["contract"] = "admin"
+        raw["functions"].append(admin_fn)
+        spec = ir.parse_spec(raw)
+        self.assertEqual(spec.admin_contract.name, "DemoAdmin")
+        self.assertEqual(len(spec.functions_for("admin")), 1)
+        self.assertEqual(spec.function("read_admin_demo", "admin").contract, "admin")
+        self.assertEqual(spec.function("read_demo").contract, "core")
+
+        # The same name may exist on both contracts …
+        shared = copy.deepcopy(raw["functions"][0])
+        shared["contract"] = "admin"
+        raw["functions"].append(shared)
+        self.assertEqual(len(ir.parse_spec(raw).functions), 4)
+        # … but not twice on one contract.
+        raw["functions"].append(copy.deepcopy(shared))
+        with self.assertRaisesRegex(ir.SpecError, "duplicate operation"):
+            ir.parse_spec(raw)
+
+        # An admin operation without its contract block is rejected.
+        raw = minimal_spec()
+        raw["functions"][0]["contract"] = "admin"
+        with self.assertRaisesRegex(ir.SpecError, "no admin_contract"):
+            ir.parse_spec(raw)
+
+        # An unknown contract tag is rejected.
+        raw = minimal_spec()
+        raw["functions"][0]["contract"] = "sidecar"
+        with self.assertRaisesRegex(ir.SpecError, "must be 'core' or 'admin'"):
+            ir.parse_spec(raw)
 
     def test_mapping_text_and_utf8_bytes_parse_identically(self) -> None:
         raw = minimal_spec()

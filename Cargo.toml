@@ -3,6 +3,8 @@
 resolver = "2"
 members = [
     "contracts/streaming-payments",
+    "contracts/stream-types",
+    "contracts/stream-admin",
     "contracts/stream-nft",
     "contracts/passkey-signer",
     "contracts/multisig",

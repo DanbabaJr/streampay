@@ -8,6 +8,8 @@ use soroban_sdk::{
     token::{Client as TokenClient, StellarAssetClient},
     Address, Env, Event as _, IntoVal, Symbol, Vec,
 };
+use stream_admin::test_client::StreamAdminClient;
+use stream_admin::StreamAdmin;
 use streampay_contract::{
     test_client::StreamingPaymentsClient, HookEventClass, HookFailurePolicy, StreamError,
     StreamingPayments, MIN_CLAIM_AMOUNT,
@@ -27,6 +29,7 @@ struct F {
     env: Env,
     token: Address,
     streaming: StreamingPaymentsClient<'static>,
+    admin: StreamAdminClient<'static>,
     router: PayoutRouterClient<'static>,
     sender: Address,
     recipient: Address,
@@ -53,6 +56,12 @@ impl F {
 
         let streaming_id = env.register(StreamingPayments, (governor.clone(),));
         let streaming = StreamingPaymentsClient::new(&env, &streaming_id);
+        // withdraw_many lives on the admin contract (#441 split).
+        let admin_id = env.register(StreamAdmin, (streaming_id.clone(), governor.clone()));
+        let admin = StreamAdminClient::new(&env, &admin_id);
+        streaming
+            .mock_all_auths()
+            .set_admin_contract(&governor, &admin_id);
         StellarAssetClient::new(&env, &token).approve(
             &sender,
             &streaming_id,
@@ -65,6 +74,7 @@ impl F {
             env,
             token,
             streaming,
+            admin,
             router,
             sender,
             recipient,
@@ -249,7 +259,7 @@ fn active_routes_withdraw_many() {
     let mut ids = Vec::new(&f.env);
     ids.push_back(id1);
     ids.push_back(id2);
-    let out = f.streaming.withdraw_many(&f.recipient, &ids, &true);
+    let out = f.admin.withdraw_many(&f.recipient, &ids, &true);
     let e1 = out.get(0).unwrap();
     let e2 = out.get(1).unwrap();
     assert_eq!(f.bal(&f.payout), e1.amount);
@@ -588,9 +598,9 @@ fn recipient_change_makes_forward_fail_and_new_recipient_can_cancel() {
     let f = F::new();
     let id = f.active_stream();
     let new_owner = Address::generate(&f.env);
-    f.streaming
+    f.admin
         .propose_ownership_transfer(&f.recipient, &id, &new_owner);
-    f.streaming.accept_ownership_transfer(&new_owner, &id);
+    f.admin.accept_ownership_transfer(&new_owner, &id);
 
     // Stored recipient no longer holds the stream: confirm of a stale pending
     // is refused, and the Revert-policy claim reverts instead of half-routing.
@@ -652,9 +662,9 @@ fn confirm_refuses_after_recipient_change() {
     let id = f.stream(true);
     f.router.propose(&id, &f.payout);
     let new_owner = Address::generate(&f.env);
-    f.streaming
+    f.admin
         .propose_ownership_transfer(&f.recipient, &id, &new_owner);
-    f.streaming.accept_ownership_transfer(&new_owner, &id);
+    f.admin.accept_ownership_transfer(&new_owner, &id);
     f.advance(BIND_DELAY_SECS);
     assert_eq!(
         router_err(f.router.try_confirm(&id)),

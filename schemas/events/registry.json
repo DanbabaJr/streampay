@@ -2357,5 +2357,5 @@
   },
   "generated_by": "cargo test -p streampay-contract --lib --locked event_registry::generate -- --ignored",
   "registry_version": 1,
-  "source": "contracts/streaming-payments/src/"
+  "source": "contracts/streaming-payments/src/ + contracts/stream-admin/src/"
 }

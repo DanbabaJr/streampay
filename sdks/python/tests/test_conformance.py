@@ -141,7 +141,9 @@ class ReadOnlyConformanceTest(unittest.TestCase):
                     self.assertIsNotNone(event)
                     self.assertEqual(event.to_dict(), expected)
                     checked += 1
-        self.assertGreaterEqual(checked, 37)
+        # 33 is the whole suite: the split cut withdraw_all, so the two
+        # claim-all vectors (2 events each) no longer contribute.
+        self.assertGreaterEqual(checked, 33)
 
     def test_argument_builders_cover_bool_option_and_empty_arguments(self) -> None:
         args = streampay.resolve_time_args(1, False)

@@ -25,7 +25,7 @@ import {
   type SignedEnvelopeExpectation,
 } from "./airgap.js";
 import { MAX_PAGE_SIZE, type Stream } from "./generated.js";
-import { StreamPayMethods } from "./methods.js";
+import { StreamAdminMethods, StreamPayMethods } from "./methods.js";
 import { StreamPayError } from "./errors.js";
 import {
   isTransientError,
@@ -65,6 +65,11 @@ export function signerFromKeypair(keypair: Keypair): Signer {
 export interface StreamPayClientOptions {
   rpcUrl?: string;
   contractId: string;
+  /**
+   * The admin contract (`StreamAdmin`) id. Required only for the admin
+   * methods on {@link StreamPayClient.admin}; core methods do not need it.
+   */
+  adminContractId?: string;
   networkPassphrase?: string;
   signer?: Signer;
   /** Injected for tests; defaults to `new rpc.Server(rpcUrl)`. */
@@ -112,6 +117,7 @@ export interface SubmitSignedOptions {
 
 export class StreamPayClient extends StreamPayMethods {
   readonly contractId: string;
+  readonly adminContractId: string | undefined;
   readonly networkPassphrase: string;
   private readonly server: rpc.Server;
   private readonly signer?: Signer;
@@ -120,11 +126,14 @@ export class StreamPayClient extends StreamPayMethods {
   private readonly eventFeedUrl: string | undefined;
   private readonly retry: ResolvedRetryPolicy;
   private readonly clock: Clock;
+  private readonly adminMethods: StreamAdminMethods;
 
   constructor(options: StreamPayClientOptions) {
     super();
     if (!options.contractId) throw new Error("contractId is required");
     this.contractId = options.contractId;
+    this.adminContractId = options.adminContractId;
+    this.adminMethods = new StreamAdminClientMethods(this);
     this.networkPassphrase = options.networkPassphrase ?? Networks.TESTNET;
     this.server = options.server ?? new rpc.Server(options.rpcUrl ?? "https://soroban-testnet.stellar.org");
     if (options.signer !== undefined) this.signer = options.signer;
@@ -133,6 +142,18 @@ export class StreamPayClient extends StreamPayMethods {
     this.eventFeedUrl = options.eventFeedUrl;
     this.retry = resolveRetryPolicy(options.retry);
     this.clock = options.clock ?? systemClock;
+  }
+
+  /**
+   * Typed admin-contract methods, bound to `adminContractId`.
+   *
+   * Throws unless the client was constructed with `adminContractId`: an
+   * admin call against the core contract id would silently target the wrong
+   * contract.
+   */
+  get admin(): StreamAdminMethods {
+    this.requireAdminContractId();
+    return this.adminMethods;
   }
 
   /** Streams typed feed events for a stream, resuming after `fromCursor`. */
@@ -272,13 +293,41 @@ export class StreamPayClient extends StreamPayMethods {
     return sdkTelemetry.track(method, () => this.invoke(method, args, mutating, decode));
   }
 
+  /**
+   * The admin half of {@link call}: the same pipeline, but against the admin
+   * contract. Public only so the {@link StreamAdminMethods} delegate bound by
+   * {@link admin} can reach it; prefer `client.admin.<method>()`.
+   */
+  callAdmin<T>(
+    method: string,
+    args: xdr.ScVal[],
+    mutating: boolean,
+    decode: (value: xdr.ScVal) => T
+  ): Promise<T> {
+    const adminContractId = this.requireAdminContractId();
+    return sdkTelemetry.track(method, () =>
+      this.invoke(method, args, mutating, decode, adminContractId)
+    );
+  }
+
+  private requireAdminContractId(): string {
+    if (this.adminContractId === undefined) {
+      throw new StreamPayError(
+        "adminContractId is required for admin methods (pass options.adminContractId)",
+        "transport"
+      );
+    }
+    return this.adminContractId;
+  }
+
   private async prepare(
     method: string,
     args: xdr.ScVal[],
     source: string,
     mutating: boolean,
     timeoutSeconds = 60,
-    boundedWindow = false
+    boundedWindow = false,
+    contractId: string = this.contractId
   ): Promise<{
     transaction: Transaction;
     simulated: rpc.Api.SimulateTransactionSuccessResponse;
@@ -295,7 +344,7 @@ export class StreamPayClient extends StreamPayMethods {
       throw StreamPayError.fromRpc("transport", messageOf(error));
     }
 
-    const operation = new Contract(this.contractId).call(method, ...args);
+    const operation = new Contract(contractId).call(method, ...args);
     const builder = new TransactionBuilder(account, {
       fee: mutating ? "1000000" : "100",
       networkPassphrase: this.networkPassphrase,
@@ -333,11 +382,12 @@ export class StreamPayClient extends StreamPayMethods {
     method: string,
     args: xdr.ScVal[],
     mutating: boolean,
-    decode: (value: xdr.ScVal) => T
+    decode: (value: xdr.ScVal) => T,
+    contractId: string = this.contractId
   ): Promise<T> {
     const signer = mutating ? this.requireSigner() : undefined;
     const source = signer === undefined ? DUMMY_SOURCE.accountId() : signer.publicKey();
-    const prepared = await this.prepare(method, args, source, mutating);
+    const prepared = await this.prepare(method, args, source, mutating, 60, false, contractId);
     if (!mutating) {
       return this.safeDecode(decode, prepared.simulatedValue, prepared.transaction.toXDR());
     }
@@ -489,6 +539,22 @@ function toHex(bytes: Uint8Array): string {
   let hex = "";
   for (const byte of bytes) hex += byte.toString(16).padStart(2, "0");
   return hex;
+}
+
+/** Binds {@link StreamAdminMethods} to a client's admin contract. */
+class StreamAdminClientMethods extends StreamAdminMethods {
+  constructor(private readonly client: StreamPayClient) {
+    super();
+  }
+
+  protected call<T>(
+    method: string,
+    args: xdr.ScVal[],
+    mutating: boolean,
+    decode: (value: xdr.ScVal) => T
+  ): Promise<T> {
+    return this.client.callAdmin(method, args, mutating, decode);
+  }
 }
 
 function messageOf(error: unknown): string {

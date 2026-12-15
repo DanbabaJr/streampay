@@ -77,14 +77,14 @@
 use soroban_sdk::{contractclient, contracttype, xdr::ToXdr, Address, Bytes, BytesN, Env, Vec};
 
 use crate::dispute::{self, Dispute};
-use crate::errors::StreamError;
 use crate::events::{MigrationExported, MigrationFinalized, MigrationImported};
 use crate::policy::{self, StreamPolicy};
-use crate::schedule::{self, ScheduledIntent};
-use crate::sponsor::{self, SponsorConfig};
 use crate::stream::{self, DataKey, Stream, TTL_EXTEND_LEDGERS, TTL_THRESHOLD_LEDGERS};
 use crate::surface::{self, Branch};
 use crate::treasury::{self, StreamFeeRecord, Treasury};
+use streampay_types::ScheduledIntent;
+use streampay_types::SponsorConfig;
+use streampay_types::StreamError;
 
 /// Maximum records per migration page. Bounds the hashing and storage work
 /// of a single invocation; an export of N records takes ceil(N / 32) pages.
@@ -522,10 +522,10 @@ fn verify_against_storage(env: &Env, record: &MigrationRecord) -> Result<(), Str
             Ok(stored) if &stored.stream == s => Ok(()),
             _ => Err(mismatch()),
         },
-        MigrationRecord::Intent(i) => match schedule::get_intent(env, i.id) {
-            Ok(stored) if &stored == i => Ok(()),
-            _ => Err(mismatch()),
-        },
+        // Intents live in the admin contract now (issue #441), so they
+        // cannot be verified against core storage; an export containing
+        // Intent records is refused at verification time.
+        MigrationRecord::Intent(_) => Err(mismatch()),
         MigrationRecord::Dispute(d) => match dispute::get_dispute_opt(env, d.stream_id) {
             Some(stored) if &stored == d => Ok(()),
             _ => Err(mismatch()),
@@ -541,10 +541,10 @@ fn verify_against_storage(env: &Env, record: &MigrationRecord) -> Result<(), Str
                 Err(mismatch())
             }
         }
-        MigrationRecord::Sponsor(address, cfg) => match sponsor::get_config(env, address) {
-            Some(stored) if &stored == cfg => Ok(()),
-            _ => Err(mismatch()),
-        },
+        // Sponsor state lives in the admin contract now (issue #441), so it
+        // cannot be verified against core storage; an export containing
+        // Sponsor records is refused at verification time.
+        MigrationRecord::Sponsor(_, _) => Err(mismatch()),
         MigrationRecord::Policy(token, p) => match policy::get_stream_policy(env, token.clone()) {
             Some(stored) if &stored == p => Ok(()),
             _ => Err(mismatch()),
@@ -576,14 +576,16 @@ fn write_record(env: &Env, record: &MigrationRecord) {
             stream::put_stream(env, s);
             stream::index_stream(env, s);
         }
-        MigrationRecord::Intent(i) => {
-            schedule::put_intent(env, i);
-            schedule::index_intent(env, i);
-        }
+        // Intents live in the admin contract now (issue #441) and are not
+        // migrated through core. This arm is unreachable for verified
+        // imports (verify_against_storage refuses Intent records above).
+        MigrationRecord::Intent(_) => {}
         MigrationRecord::Dispute(d) => dispute::put_dispute(env, d),
         MigrationRecord::Fee(id, record) => treasury::put_stream_fee_record(env, *id, record),
         MigrationRecord::Treasury(token, t) => treasury::put_treasury(env, token, t),
-        MigrationRecord::Sponsor(address, cfg) => sponsor::put_config(env, address, cfg),
+        // Sponsor state lives in the admin contract now (issue #441) and is
+        // not migrated through core. Unreachable for verified imports.
+        MigrationRecord::Sponsor(_, _) => {}
         MigrationRecord::Policy(token, p) => {
             // The policy setter also publishes the legacy `StreamPolicySet`
             // event; during an import that event is truthful (the policy

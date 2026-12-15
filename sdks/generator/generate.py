@@ -5,7 +5,7 @@ Inputs
   * ``sdks/spec/streampay.spec.json`` — parsed and validated by ``ir.py`` into
     an immutable, language-agnostic IR.
   * ``frontend/lib/errors.ts`` — the canonical error catalog (itself generated
-    from ``contracts/streaming-payments/src/errors.rs`` and gated in CI). No
+    from ``contracts/stream-types/src/errors.rs`` and gated in CI). No
     language target keeps a second error table.
 
 Targets
