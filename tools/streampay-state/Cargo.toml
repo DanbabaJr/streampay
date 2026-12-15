@@ -33,4 +33,4 @@ anyhow = "1"
 
 [dev-dependencies]
 # Validates emitted verify reports against json-schema-v1.json (tests only).
-jsonschema = { version = "0.63", default-features = false }
+jsonschema = { version = "0.64", default-features = false }
