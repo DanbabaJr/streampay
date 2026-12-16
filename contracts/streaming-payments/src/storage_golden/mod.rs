@@ -298,7 +298,9 @@ fn render_address(a: &xdr::ScAddress) -> String {
     match a {
         xdr::ScAddress::Account(_) | xdr::ScAddress::Contract(_) => format!("{a}"),
         xdr::ScAddress::MuxedAccount(m) => format!("{}", m.ed25519),
-        xdr::ScAddress::ClaimableBalance(_) | xdr::ScAddress::LiquidityPool(_) => {
+        xdr::ScAddress::ClaimableBalance(_)
+        | xdr::ScAddress::LiquidityPool(_)
+        | xdr::ScAddress::MuxedContract(_) => {
             format!("{a:?}")
         }
     }
