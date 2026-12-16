@@ -3,6 +3,7 @@
 import { useState, useId } from "react";
 import Link from "next/link";
 import { streamedAt, computeVestingAccrual } from "@/lib/oracle";
+import TemplatePreflightPanel from "@/components/TemplatePreflightPanel";
 
 interface SegmentInput {
   duration: number;
@@ -469,6 +470,9 @@ export default function SimulatorPage() {
           )}
         </div>
       </section>
+
+      {/* Template validation + policy preflight (#793), live policy read */}
+      <TemplatePreflightPanel />
     </main>
   );
 }

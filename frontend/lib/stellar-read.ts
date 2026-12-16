@@ -12,6 +12,10 @@ import {
   xdr,
 } from "@stellar/stellar-sdk";
 import type { StreamPolicyView, StreamView } from "@/lib/stream-types";
+import {
+  resolvePolicySource,
+  type PolicyInput,
+} from "@/lib/template-preflight";
 import { isContractAddress, toMultisigView, type MultisigView } from "@/lib/multisig";
 // The `StreamPolicy` shape comes from the generated event-schema registry
 // (schemas/events/registry.json), shared with the indexer (issue #213).
@@ -204,4 +208,86 @@ export async function readMultisigConfig(
   } catch {
     return null;
   }
+}
+
+function toPolicyView(raw: StreamPolicy | null): StreamPolicyView | null {
+  if (!raw) return null;
+  return {
+    minDeposit: String(raw.min_deposit),
+    minDuration: Number(raw.min_duration),
+    maxDuration: Number(raw.max_duration),
+    minRate: String(raw.min_rate),
+    maxRate: String(raw.max_rate),
+  };
+}
+
+/**
+ * Policy inputs for template preflight (#793), fail-closed: unlike
+ * `readStreamPolicy` (which returns null on any failure), an RPC or
+ * simulation failure here yields `status: "unavailable"` so preflight
+ * renders "cannot verify" instead of assuming permissive bounds. The
+ * effective policy is resolved onchain by `get_stream_policy(token)`
+ * (token-specific policy takes precedence over the global default). The
+ * global default is read separately via `get_stream_policy(None)` so the
+ * reported source is accurate: a policy that merely fell back to the
+ * global default is labelled `"global"`, never `"token"`.
+ */
+export async function readTemplatePolicyInputs(
+  token: string
+): Promise<PolicyInput> {
+  try {
+    const policyRetval = await simulateReadStrict("get_stream_policy", [
+      nativeToScVal(new Address(token), { type: "address" }),
+    ]);
+    const policy = toPolicyView(
+      policyRetval
+        ? (scValToNative(policyRetval) as StreamPolicy | null)
+        : null
+    );
+    const globalRetval = await simulateReadStrict("get_stream_policy", [
+      nativeToScVal(null),
+    ]);
+    const globalPolicy = toPolicyView(
+      globalRetval
+        ? (scValToNative(globalRetval) as StreamPolicy | null)
+        : null
+    );
+    const allowedRetval = await simulateReadStrict("policy_is_asset_allowed", [
+      scAddr(token),
+    ]);
+    return {
+      status: "loaded",
+      policy,
+      assetAllowed: allowedRetval
+        ? Boolean(scValToNative(allowedRetval))
+        : null,
+      source: resolvePolicySource(policy, globalPolicy),
+      fetchedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    return {
+      status: "unavailable",
+      reason: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/** Like `simulateRead`, but a simulation error throws instead of null. */
+async function simulateReadStrict(
+  method: string,
+  args: xdr.ScVal[]
+): Promise<xdr.ScVal | null> {
+  const server = new rpc.Server(RPC_URL);
+  const transaction = new TransactionBuilder(DUMMY_SOURCE, {
+    fee: "100",
+    networkPassphrase: NETWORK,
+  })
+    .addOperation(contract().call(method, ...args))
+    .setTimeout(30)
+    .build();
+  const simulated = await server.simulateTransaction(transaction);
+  if (rpc.Api.isSimulationError(simulated)) {
+    throw new Error(`simulation of ${method} failed: ${simulated.error}`);
+  }
+  return simulated.result?.retval ?? null;
 }

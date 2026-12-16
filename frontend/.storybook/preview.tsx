@@ -11,6 +11,7 @@ import {
   readStreamAction,
   readMultisigConfigAction,
   readStreamPolicyAction,
+  readTemplatePolicyAction,
 } from "../app/actions";
 import { LocaleProvider } from "../lib/i18n/provider";
 import { SUPPORTED_LOCALES, localeDir, type Locale } from "../lib/i18n/locales";
@@ -202,6 +203,13 @@ const preview: Preview = {
     );
     mocked(fetchStreamIdsPageAction).mockResolvedValue({ ids: [], hasMore: false });
     mocked(readStreamPolicyAction).mockResolvedValue(openPolicy);
+    mocked(readTemplatePolicyAction).mockResolvedValue({
+      status: "loaded",
+      policy: openPolicy,
+      assetAllowed: true,
+      source: "global",
+      fetchedAt: "2026-01-01T00:00:00Z",
+    });
     mocked(readMultisigConfigAction).mockResolvedValue(null);
     // Token metadata: `fetchAssetMeta` answers from this session cache before
     // it would simulate `symbol()` / `decimals()` against the RPC.
