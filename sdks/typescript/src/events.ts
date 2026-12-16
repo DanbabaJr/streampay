@@ -12,7 +12,7 @@ export function decodeEventXdr(base64: string, expectedContractId?: string): Str
   try {
     return decodeEvent(xdr.ContractEvent.fromXDR(base64, "base64"), expectedContractId);
   } catch (error) {
-    throw decodeError(error instanceof Error ? error.message : String(error));
+    throw decodeError(error instanceof Error ? error.message : String(error), undefined, error);
   }
 }
 

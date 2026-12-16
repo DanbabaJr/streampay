@@ -22,8 +22,23 @@ export type {
   SignedEnvelopeExpectation,
 } from "./airgap.js";
 export { StreamPayMethods, StreamAdminMethods } from "./methods.js";
-export { decodeError, StreamPayError } from "./errors.js";
-export type { ContractFailure, FailureKind, StreamPayErrorOptions } from "./errors.js";
+export {
+  classifyContractError,
+  classifyError,
+  CLI_EXIT_CODES,
+  decodeError,
+  ERROR_TAXONOMY,
+  isRetryableError,
+  StreamPayError,
+  SYNTHETIC_ERROR_TAXONOMY,
+} from "./errors.js";
+export type {
+  ContractFailure,
+  ErrorCategory,
+  ErrorTaxonomyEntry,
+  FailureKind,
+  StreamPayErrorOptions,
+} from "./errors.js";
 export { decodeEvent, decodeEventXdr, decodeEvents } from "./events.js";
 export {
   DEFAULT_RETRY_POLICY,

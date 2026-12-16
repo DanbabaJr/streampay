@@ -16,3 +16,13 @@ export {
   type UseAccrualOptions,
   type WithdrawState,
 } from "./hooks.js";
+export {
+  classifyContractError,
+  classifyError,
+  CLI_EXIT_CODES,
+  ERROR_TAXONOMY,
+  errorInfo,
+  isRetryableError,
+  SYNTHETIC_ERROR_TAXONOMY,
+} from "./errors.js";
+export type { ErrorCategory, ErrorTaxonomyEntry } from "./errors.js";

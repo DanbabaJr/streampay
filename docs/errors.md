@@ -5,6 +5,12 @@
 
 Authoritative registry of all **155** append-only on-chain error codes returned by the StreamPay Soroban smart contract.
 
+For the cross-language category/retryable/hint/machineCode classification of
+these codes (TypeScript, Rust, Python, React, CLI), see
+[ERROR_TAXONOMY.md](ERROR_TAXONOMY.md). Note its `retryable` means "safe to
+retry unchanged", while this catalog's Retryable column means "can succeed
+after following the remediation".
+
 ## Release & Schema Version
 - **Schema Fingerprint**: `985097e3dcba53ef`
 - **Catalog Version Guarantee**: Append-only numeric code preservation (codes 1–155).

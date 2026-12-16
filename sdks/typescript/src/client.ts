@@ -26,7 +26,7 @@ import {
 } from "./airgap.js";
 import { MAX_PAGE_SIZE, type Stream } from "./generated.js";
 import { StreamAdminMethods, StreamPayMethods } from "./methods.js";
-import { StreamPayError } from "./errors.js";
+import { StreamPayError, SYNTHETIC_ERROR_TAXONOMY } from "./errors.js";
 import {
   isTransientError,
   pause,
@@ -341,7 +341,7 @@ export class StreamPayClient extends StreamPayMethods {
           )
         : new Account(source, "0");
     } catch (error) {
-      throw StreamPayError.fromRpc("transport", messageOf(error));
+      throw StreamPayError.fromRpc("transport", messageOf(error), undefined, error);
     }
 
     const operation = new Contract(contractId).call(method, ...args);
@@ -452,7 +452,11 @@ export class StreamPayClient extends StreamPayMethods {
     throw new StreamPayError(
       `timed out after ${this.pollTimeoutMs}ms waiting for ${hash}`,
       "inclusion",
-      { transactionXdr: signed.toXDR(), transactionHash: hash }
+      {
+        transactionXdr: signed.toXDR(),
+        transactionHash: hash,
+        taxonomy: SYNTHETIC_ERROR_TAXONOMY["transport.confirmation_timeout"]!,
+      }
     );
   }
 
@@ -530,6 +534,7 @@ export class StreamPayClient extends StreamPayMethods {
     } catch (error) {
       throw new StreamPayError(`decode failed: ${messageOf(error)}`, "decode", {
         transactionXdr,
+        cause: error,
       });
     }
   }

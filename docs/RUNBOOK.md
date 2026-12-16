@@ -373,7 +373,7 @@ Soroban state entries require rent maintenance. If an entry reaches its TTL clif
 | --------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------- | -------------------- |
 | **HTTP 429 Too Many Requests**    | Check response headers: `Retry-After`                       | Public Soroban RPC rate limit exceeded                  | Configure private RPC endpoint or increase backoff interval (`POLL_INTERVAL_MS=3000`). | Infra / RPC provider |
 | **HTTP 503 / 502 Bad Gateway**    | `curl -I https://soroban-testnet.stellar.org`               | RPC node experiencing infrastructure downtime           | Failover to secondary RPC node provider.                                               | Infra failover       |
-| **Transaction inclusion timeout** | `streampay --contract $CONTRACT_ID ...` returns exit code 5 | Ledger surge; transaction did not include in 10 ledgers | Query transaction status by hash before resubmitting to avoid duplicate creation.      | Soroban timeout      |
+| **Transaction inclusion timeout** | `streampay --contract $CONTRACT_ID ...` returns exit code 1 (`TIMEOUT`, category `unknown`) | Ledger surge; transaction did not include in 10 ledgers | Query transaction status by hash before resubmitting to avoid duplicate creation.      | Soroban timeout      |
 
 ---
 

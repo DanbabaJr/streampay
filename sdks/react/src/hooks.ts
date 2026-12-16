@@ -11,6 +11,8 @@ import {
 } from "react";
 import type { IndexRole, Int128, Stream, U64 } from "@streampay/sdk";
 import { useStreamPay } from "./provider.js";
+import { errorInfo } from "./errors.js";
+import type { ErrorTaxonomyEntry } from "@streampay/sdk";
 import { normalizeStreamId } from "./store.js";
 
 export function useStream(streamId: U64): Stream {
@@ -73,6 +75,8 @@ export interface WithdrawState {
   withdraw(amount: Int128): Promise<void>;
   pending: boolean;
   error: Error | undefined;
+  /** Canonical taxonomy for `error` (category/retryable/hint), if any. */
+  errorInfo: ErrorTaxonomyEntry | undefined;
   reset(): void;
 }
 
@@ -117,7 +121,7 @@ export function useWithdraw(streamId: U64): WithdrawState {
   const reset = useCallback(() => setError(undefined), []);
 
   return useMemo(
-    () => ({ withdrawMax, withdraw, pending, error, reset }),
+    () => ({ withdrawMax, withdraw, pending, error, errorInfo: errorInfo(error), reset }),
     [error, pending, reset, withdraw, withdrawMax]
   );
 }

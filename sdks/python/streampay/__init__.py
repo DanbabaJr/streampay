@@ -56,7 +56,14 @@ from .client import (
     Signer,
     signer_from_stellar_sdk,
 )
-from .errors import FailureKind, StreamPayError
+from .errors import (
+    FailureKind,
+    StreamPayError,
+    classify_contract_error,
+    classify_error,
+    is_retryable_error,
+)
+from .retry import with_retry
 from .events import decode_event_xdr, decode_events
 from .pagination import collect_pages
 from .subscription import (
@@ -118,6 +125,10 @@ __all__ = [
     "StreamCreatedEvent",
     "StreamError",
     "StreamPayError",
+    "classify_contract_error",
+    "classify_error",
+    "is_retryable_error",
+    "with_retry",
     "StreamPayEvent",
     "StreamStatus",
     "StreamToppedUpEvent",

@@ -276,10 +276,13 @@ class Client(ReadOnlyMethods):
                     f"{json.dumps(result.get('resultXdr') or result)}",
                     signed,
                 )
+        # Submitted but unconfirmed: outcome unknown, never auto-retried.
+        # Reconcile with the transaction hash instead of resubmitting.
         raise StreamPayError(
             f"timed out after {self.poll_timeout}s waiting for {tx_hash}",
             FailureKind.INCLUSION,
             transaction_xdr=signed,
+            synthetic="transport.confirmation_timeout",
         )
 
     # ---------------------------------------------------------------- writes
