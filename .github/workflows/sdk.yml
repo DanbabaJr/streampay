@@ -152,6 +152,8 @@ jobs:
       - name: Rust vector tests
         run: cargo test --manifest-path sdks/rust/Cargo.toml
 
+      - name: Install Python SDK
+        run: python3 -m pip install ./sdks/python
       - name: Python SDK tests
         env:
           PYTHONPATH: sdks/python
