@@ -356,4 +356,22 @@ export const es: Record<MessageKey, string> = {
   "share.copiedButton": "¡Copiado!",
   "share.copyFailed":
     "No se pudo copiar el enlace. Selecciónalo y cópialo manualmente.",
+
+  "timeline.title": "Historial del stream",
+  "timeline.ledgerTime": "Hora del ledger {time}",
+  "timeline.snapshotTime": "Instantánea leída a las {time} (hora local, no hora del ledger)",
+  "timeline.freshnessUnknown": "Actualidad del indexador desconocida: no se pudo verificar cuánto va atrasado este historial respecto a la punta de la cadena.",
+  "timeline.truncated": "El historial no se pudo cargar por completo; se muestran los eventos cargados hasta ahora. Pueden faltar eventos recientes.",
+  "timeline.stale": "El indexador va atrasado: historial hasta el ledger {ledger}. Pueden faltar eventos recientes.",
+  "timeline.unavailable": "El historial del indexador no está disponible. Se muestra una instantánea directa del contrato, sin historial.",
+  "timeline.fallbackSnapshot": "Instantánea del contrato (indexador no disponible)",
+  "timeline.empty": "Aún no hay eventos para este stream.",
+  "timeline.totals": "Retirado {withdrawn} · Reclamable {claimable} · Reembolsable {refundable}",
+  "timeline.snapshotTotals": "Depósito {deposit} · Retirado {withdrawn} · Reclamable y reembolsable desconocidos sin historial del indexador",
+  "timeline.segment": "Acumulado {amount} en {seconds, number}s de streaming activo",
+  "timeline.tx": "Transacción",
+  "timeline.page": "Página {page, number} de {pages, number}",
+  "timeline.previous": "Anterior",
+  "timeline.next": "Siguiente",
+  "timeline.kind": "{kind, select, created {Stream creado} topped_up {Recarga} withdrawn {Retiro} paused {Pausado} resumed {Reanudado} rate_change_proposed {Cambio de tasa propuesto} rate_change_accepted {Cambio de tasa aceptado} transfer {Transferencia} dispute {Disputa} cancelled {Stream cancelado} depleted {Stream agotado} swept {Stream barrido} snapshot {Instantánea del contrato} other {Evento}}",
 };
