@@ -43,6 +43,7 @@
     "generated:vectors": "bash scripts/check_generated.sh vectors",
     "generated:events": "bash scripts/check_generated.sh events",
     "generated:openapi": "bash scripts/check_generated.sh openapi",
+    "generated:schema": "bash scripts/check_generated.sh schema",
     "schema:bless": "bash scripts/schema_bless.sh",
     "seed:golden:bless": "bash scripts/seed_golden_bless.sh",
     "events:compat": "node scripts/event_compat_check.mjs --base",

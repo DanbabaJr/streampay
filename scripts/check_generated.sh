@@ -11,6 +11,9 @@
 #   bash scripts/check_generated.sh openapi    # docs/openapi.json, frontend/public/openapi.json
 #   bash scripts/check_generated.sh openapi --self-test
 #                                              # ... plus the self-test below
+#   bash scripts/check_generated.sh schema     # schema/fingerprint.json (core + admin + stream-types)
+#   bash scripts/check_generated.sh schema --self-test
+#                                              # ... plus the seeded-violation self-test
 #   bash scripts/check_generated.sh sdk        # all generated SDK clients + manifest
 #
 # This is the single source of truth for the "generated files are fresh" gates:
@@ -119,6 +122,32 @@ run_vectors() {
   check_drift "tests/vectors" tests/vectors
 }
 
+run_schema() {
+  # The schema fingerprint is derived from source and compared, not
+  # regenerated in place: a drift verdict must show the entry-level diff
+  # and leave the committed file untouched until a human re-blesses it
+  # (npm run schema:bless) and explains the wire-visible change. The
+  # SCHEMA_RAN guard keeps `all` from running it twice (see run_events).
+  if [ "${SCHEMA_RAN:-0}" -eq 1 ]; then
+    return 0
+  fi
+  SCHEMA_RAN=1
+  say "schema fingerprint (scripts/schema_fingerprint.py)"
+  local python_bin
+  if command -v python3 >/dev/null 2>&1; then
+    python_bin=python3
+  elif command -v python >/dev/null 2>&1; then
+    python_bin=python
+  else
+    die "python3 is required for the schema fingerprint gate"
+    return 1
+  fi
+  if [ "$SELF_TEST" -eq 1 ]; then
+    "$python_bin" scripts/schema_fingerprint.py --self-test
+  fi
+  "$python_bin" scripts/schema_fingerprint.py --check
+}
+
 run_events() {
   say "event schema registry (in-crate generator + scripts/generate_event_types.mjs)"
   command -v cargo >/dev/null 2>&1 || { echo "    cargo not found — skipping events area"; return 0; }
@@ -133,6 +162,11 @@ run_events() {
   check_drift "schemas/events + docs/EVENTS.md + generated TS" \
     schemas/events/registry.json schemas/events/v1 docs/EVENTS.md \
     indexer/src/generated frontend/lib/generated
+  # The schema fingerprint gate rides this area in CI: both are
+  # wire-compatibility verdicts over the same contract source, and this
+  # job already has the full checkout. It also has its own `schema` area
+  # (and runs under `all`) for local use; SCHEMA_RAN prevents a double run.
+  run_schema
 }
 
 run_openapi() {
@@ -270,6 +304,7 @@ case "$AREA" in
   catalog) run_catalog ;;
   vectors) run_vectors ;;
   events) run_events ;;
+  schema) run_schema ;;
   openapi)
     if [ "$SELF_TEST" -eq 1 ]; then run_openapi_self_test; fi
     run_openapi
@@ -281,9 +316,12 @@ case "$AREA" in
     run_vectors
     run_events
     run_openapi
+    # No-op if run_events already ran it; covers checkouts without cargo,
+    # where the events area skips but the fingerprint must still gate.
+    run_schema
     ;;
   *)
-    die "unknown area '$AREA' (expected: sdk | surface | catalog | vectors | events | openapi | all)"
+    die "unknown area '$AREA' (expected: sdk | surface | catalog | vectors | events | openapi | schema | all)"
     exit 2
     ;;
 esac

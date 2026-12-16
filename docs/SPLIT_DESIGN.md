@@ -85,11 +85,20 @@ as-is; restoring them is tracked here rather than silently dropped:
   every error code has at least one branch in the core or admin registry,
   but per-branch reachability/firing, retired-code, duplicate, and
   exact-defensive-set proofs are not currently enforced.
-- `schema_guard_test.rs` (1,469 lines, 1 test): the source-derived
-  storage/event/error fingerprint. `schema/fingerprint.json` is stale
-  (pre-split, single-contract) and `scripts/schema_bless.sh` matches zero
-  tests. `storage_golden` pins committed XDR fixtures and upgrade replay,
-  but is not a fingerprint over both contracts' storage.
+- `schema_guard_test.rs` (1,469 lines, 1 test): restored as a
+  source-derived gate, `scripts/schema_fingerprint.py`, rather than a
+  cargo test in either crate — it derives the fingerprint over core +
+  stream-admin + stream-types (storage keys, types, events, error codes,
+  owner-labelled, variant order recorded) and compares it against
+  `schema/fingerprint.json`, printing an entry-level diff on drift. It
+  runs as the `schema` area of `scripts/check_generated.sh` (and rides
+  the CI `events` area, the other wire-compatibility verdict over the
+  same source); `npm run schema:bless` re-blesses and fails loudly if
+  derivation matches zero entries, so the old silent no-op bless cannot
+  recur. Seeded violations (renamed key variant, added event field,
+  renumbered error, reordered variants) are proven by
+  `python3 scripts/schema_fingerprint.py --self-test`. `storage_golden`
+  remains complementary: committed XDR fixtures and upgrade replay.
 - `migration_test.rs` (664 lines, 10 tests): emergency export/import
   Merkle-proof, tamper, replay, and conservation tests. The migration
   entrypoints still ship in core; the suite needs re-homing into the
