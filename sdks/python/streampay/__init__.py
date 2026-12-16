@@ -59,6 +59,24 @@ from .client import (
 from .errors import FailureKind, StreamPayError
 from .events import decode_event_xdr, decode_events
 from .pagination import collect_pages
+from .subscription import (
+    CheckpointCorrupt,
+    CheckpointStore,
+    FeedEvent,
+    FileCheckpointStore,
+    Gap,
+    InMemoryCheckpointStore,
+    OverflowPolicy,
+    ResyncRequired,
+    SqliteCheckpointStore,
+    SubscriptionConfig,
+    SubscriptionError,
+    parse_feed_event,
+    run_subscription,
+    run_subscription_async,
+    subscribe_events,
+    subscribe_events_async,
+)
 from .xdr import (
     ContractEvent,
     Invocation,
@@ -131,4 +149,20 @@ __all__ = [
     "read_envelope_b64",
     "read_scval_b64",
     "signer_from_stellar_sdk",
+    "CheckpointCorrupt",
+    "CheckpointStore",
+    "FeedEvent",
+    "FileCheckpointStore",
+    "Gap",
+    "InMemoryCheckpointStore",
+    "OverflowPolicy",
+    "ResyncRequired",
+    "SqliteCheckpointStore",
+    "SubscriptionConfig",
+    "SubscriptionError",
+    "parse_feed_event",
+    "run_subscription",
+    "run_subscription_async",
+    "subscribe_events",
+    "subscribe_events_async",
 ]
