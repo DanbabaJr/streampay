@@ -55,6 +55,12 @@ import { apiKeyMiddleware, registerApiKeyRoutes, type ApiKeysApiConfig } from ".
 import { WasmPluginHost } from "./wasm/host.js";
 import { PluginDispatcher } from "./wasm/dispatcher.js";
 import type { DecodedEvent, EventValue, Stream } from "./types.js";
+import {
+  AUDIT_GOVERNANCE_EVENT_NAMES,
+  auditRecordsToCsv,
+  buildAuditBundle,
+  decodeAuditCursor,
+} from "./audit/audit-export.js";
 
 /** Express types a path parameter as `string | string[]`; routes take one id. */
 function routeId(req: express.Request, name = "id"): string {
@@ -140,6 +146,26 @@ export interface ProofConfig {
   networkPassphrase: string;
   contractId: string;
   signer: Keypair;
+}
+
+/**
+ * Operator signing material for the audit log export (#803). Like the proof
+ * endpoint, an unconfigured app answers 503 instead of signing with a
+ * throwaway key an auditor could never pin. `contractIds` names every
+ * contract this indexer governs (core + admin) and is declared in the
+ * signed manifest.
+ */
+export interface AuditExportConfig {
+  signer: Keypair;
+  networkPassphrase?: string;
+  contractIds?: string[];
+  /**
+   * Per-client fixed-window budget for export requests. The route carries
+   * no login of its own — like the other read surfaces (`/streams`,
+   * `/streams/:id/proof`) it relies on operator network controls — so this
+   * limit is what bounds export cost per client. Default 30/minute.
+   */
+  rateLimitPerMinute?: number;
 }
 
 /**
@@ -301,7 +327,8 @@ export function createApp(
   webhookApi?: WebhookApiConfig,
   anomalyApi?: AnomalyApiConfig,
   analyticsApi?: AnalyticsApiConfig,
-  apiKeysApi?: ApiKeysApiConfig
+  apiKeysApi?: ApiKeysApiConfig,
+  auditExport?: AuditExportConfig
 ): express.Express {
   // Before the upstream transports were added, slots 8–10 held the webhook,
   // anomaly and analytics configs. Recognise those shapes while retaining the
@@ -614,6 +641,101 @@ export function createApp(
       signer: proofConfig.signer,
     });
     return res.json(proof);
+  });
+
+  // GET /api/audit/export?fromLedger&toLedger&limit&cursor&format=json|csv|manifest
+  // Signed, hash-chained audit trail (#803): governance (policy/template/
+  // oracle) and stream lifecycle events in deterministic (ledger, id) order,
+  // each record chained to the previous, under a manifest the operator key
+  // signs. Pages resume via the manifest's nextCursor, so a very large range
+  // exports in bounded responses; coverage gaps are warnings inside the
+  // signed manifest, never silent omissions. Verify offline with
+  // `npm run audit:verify`. Read-only; exports are not stored server-side.
+  // Per-client fixed-window rate limit, same shape as the analytics
+  // mutation limiter: exports scan the journal and sign, so they are not
+  // free, and the route has no login of its own (operator network controls
+  // gate access, as on the other read surfaces).
+  const auditExportCounts = new Map<string, { startedMs: number; count: number }>();
+  const auditExportLimit = Math.max(1, Math.floor(auditExport?.rateLimitPerMinute ?? 30));
+  const allowAuditExport = (req: express.Request): { allowed: boolean; retryAfterSeconds: number } => {
+    const now = Date.now();
+    for (const [key, entry] of auditExportCounts) {
+      if (now - entry.startedMs >= 60_000) auditExportCounts.delete(key);
+    }
+    const key = req.ip ?? req.socket.remoteAddress ?? "unknown";
+    const entry = auditExportCounts.get(key);
+    if (!entry) {
+      if (auditExportCounts.size >= 1024) return { allowed: false, retryAfterSeconds: 60 };
+      auditExportCounts.set(key, { startedMs: now, count: 1 });
+      return { allowed: true, retryAfterSeconds: 0 };
+    }
+    if (entry.count >= auditExportLimit) {
+      return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((entry.startedMs + 60_000 - now) / 1000)) };
+    }
+    entry.count += 1;
+    return { allowed: true, retryAfterSeconds: 0 };
+  };
+  app.get("/api/audit/export", (req, res) => {
+    if (!auditExport) {
+      return res.status(503).json({ error: "audit export is not configured: set AUDIT_SIGNER_SECRET (or CHECKPOINT_SIGNER_SECRET)" });
+    }
+    const budget = allowAuditExport(req);
+    if (!budget.allowed) {
+      res.setHeader("Retry-After", String(budget.retryAfterSeconds));
+      return res.status(429).json({ code: "rate_limited", error: "audit export rate limit exceeded" });
+    }
+    const coverage = store.auditCoverage();
+    const parseLedgerParam = (raw: unknown, fallback: number | null): number | null => {
+      if (raw === undefined) return fallback;
+      return typeof raw === "string" && /^\d+$/.test(raw) ? Number(raw) : null;
+    };
+    const fromLedger = parseLedgerParam(
+      req.query.fromLedger,
+      coverage.completeHistoryStartLedger ?? coverage.journalFloorLedger ?? 0,
+    );
+    const toLedger = parseLedgerParam(
+      req.query.toLedger,
+      coverage.indexedThroughLedger ?? coverage.journalFloorLedger ?? fromLedger,
+    );
+    if (fromLedger === null || toLedger === null || toLedger < fromLedger) {
+      return res.status(400).json({ error: "fromLedger/toLedger must be non-negative integers with fromLedger <= toLedger" });
+    }
+    const format = typeof req.query.format === "string" ? req.query.format : "json";
+    if (format !== "json" && format !== "csv" && format !== "manifest") {
+      return res.status(400).json({ error: "format must be json, csv or manifest" });
+    }
+    let cursor;
+    if (req.query.cursor !== undefined) {
+      try {
+        cursor = decodeAuditCursor(String(req.query.cursor), auditExport.signer);
+      } catch (err) {
+        return res.status(400).json({ error: err instanceof Error ? err.message : "invalid cursor" });
+      }
+      if (cursor.fromLedger !== fromLedger || cursor.toLedger !== toLedger) {
+        return res.status(400).json({ error: "cursor was issued for a different audit export range" });
+      }
+    }
+    const limit = parseLimit(req.query.limit, 1000, 10_000);
+    const page = store.auditEventsPage(fromLedger, toLedger, limit, cursor);
+    const bundle = buildAuditBundle({
+      fromLedger,
+      toLedger,
+      events: page.events,
+      totalInRange: store.auditEventCount(fromLedger, toLedger),
+      hasMore: page.hasMore,
+      cursor,
+      coverage,
+      signer: auditExport.signer,
+      networkPassphrase: auditExport.networkPassphrase ?? null,
+      contractIds: auditExport.contractIds ?? [],
+    });
+    if (format === "csv") {
+      res.setHeader("content-type", "text/csv; charset=utf-8");
+      res.setHeader("x-audit-chain-head", bundle.manifest.chainHead);
+      if (bundle.manifest.nextCursor) res.setHeader("x-audit-next-cursor", bundle.manifest.nextCursor);
+      return res.send(auditRecordsToCsv(bundle.records));
+    }
+    return res.json(format === "manifest" ? bundle.manifest : bundle);
   });
 
   // GET /streams/:id/as-of?ledger=<seq> — time-travel read (#577): the
@@ -1386,6 +1508,10 @@ export async function run(): Promise<void> {
     webhookCipher,
     analytics: { config: analyticsConfig, historyStartLedger: initialLedger, certifyHistory: analyticsEnabled },
   });
+  // Governance coverage is NOT seeded from the configured start ledger
+  // (#803 review): an empty journal certifies nothing. The pipeline
+  // certifies coverage window by window as governance-filtered reads
+  // prove complete (see onWindowComplete below).
   const analyticsMetrics = new AnalyticsMetrics();
   const analyticsRefresher = new AnalyticsRefresher(store.analytics, analyticsMetrics);
   if (analyticsEnabled) analyticsRefresher.start();
@@ -1486,6 +1612,25 @@ export async function run(): Promise<void> {
     : Keypair.random();
   const networkPassphrase = process.env.NETWORK_PASSPHRASE ?? Networks.TESTNET;
 
+  // ── Audit export signer (#803) ─────────────────────────────────────────────
+  // A dedicated AUDIT_SIGNER_SECRET is preferred so the audit key can rotate
+  // independently of the checkpoint key (docs/ATTESTATION.md key management);
+  // CHECKPOINT_SIGNER_SECRET is accepted as a fallback. With neither set the
+  // route answers 503 — an ephemeral key would sign bundles no auditor can
+  // pin, which is worse than no export.
+  const auditSignerSecret = process.env.AUDIT_SIGNER_SECRET ?? process.env.CHECKPOINT_SIGNER_SECRET;
+  const auditExport: AuditExportConfig | undefined = auditSignerSecret
+    ? {
+        signer: Keypair.fromSecret(auditSignerSecret),
+        networkPassphrase,
+        contractIds: governedContractIds,
+        rateLimitPerMinute: Math.max(1, envInt("AUDIT_EXPORT_RATE_LIMIT_PER_MINUTE", 30)),
+      }
+    : undefined;
+  if (!auditExport) {
+    console.warn("[indexer] AUDIT_SIGNER_SECRET is unset: GET /api/audit/export will answer 503");
+  }
+
   // ── RPC manager: shared across the indexer, replaces the ad-hoc fetch helper.
   // Additional endpoints can be added via RPC_URL_FALLBACK_1, RPC_URL_FALLBACK_2 env vars.
   //
@@ -1569,6 +1714,12 @@ export async function run(): Promise<void> {
     "stream_refund_target_changed",
     "batch_withdraw_summary",
     "streams_created",
+    // Governance/policy/template/oracle traffic (#803): the audit export can
+    // only trail what the journal holds, and these names were never
+    // subscribed before, so governance actions from either contract went
+    // unjournalled. They are stream-less events; the store journals them
+    // without touching a stream projection.
+    ...AUDIT_GOVERNANCE_EVENT_NAMES,
   ];
   const topicFilters = eventNames.map((name) => [nativeToScVal(name, { type: "symbol" }).toXDR("base64")]);
 
@@ -1596,6 +1747,10 @@ export async function run(): Promise<void> {
     confirmations: envNonNegativeInt("INGEST_CONFIRMATIONS", 0),
     maxPagesPerWindow: envInt("INGEST_MAX_PAGES_PER_WINDOW", 8),
     parallel: process.env.INGEST_PARALLEL !== "0",
+    // The filters above include the governance event names, so every
+    // proven-complete window certifies governance coverage for its range.
+    onWindowComplete: (fromLedger, throughLedger) =>
+      store.noteGovernanceWindowComplete(fromLedger, throughLedger),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   });
 
@@ -1644,7 +1799,8 @@ export async function run(): Promise<void> {
           defaultRateLimitPerMinute: envInt("INDEXER_API_DEFAULT_RATE_PER_MINUTE", 300),
           defaultHourlyQuota: envInt("INDEXER_API_DEFAULT_HOURLY_QUOTA", 10_000),
         }
-      : undefined
+      : undefined,
+    auditExport
   );
   if (process.env.INDEXER_API_KEYS_ENABLED === "1" && !process.env.INDEXER_API_ADMIN_TOKEN?.trim()) {
     console.warn(

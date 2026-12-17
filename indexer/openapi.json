@@ -22,7 +22,8 @@
     { "name": "WASM plugins" },
     { "name": "GraphQL" },
     { "name": "Observability" },
-    { "name": "API Keys" }
+    { "name": "API Keys" },
+    { "name": "Audit" }
   ],
   "paths": {
     "/health": {
@@ -659,6 +660,37 @@
               }
             }
           }
+        }
+      }
+    },
+    "/api/audit/export": {
+      "get": {
+        "operationId": "getAuditExport",
+        "security": [{ "ApiKeyAuth": [] }, { "LegacyBearer": [] }],
+        "x-required-scope": "operator:admin",
+        "summary": "Signed, hash-chained audit log export page (governance + stream events)",
+        "tags": ["Audit"],
+        "parameters": [
+          { "name": "fromLedger", "in": "query", "required": false, "description": "First ledger of the range (default: certified history start).", "schema": { "type": "integer", "minimum": 0 } },
+          { "name": "toLedger", "in": "query", "required": false, "description": "Last ledger of the range (default: indexed-through ledger).", "schema": { "type": "integer", "minimum": 0 } },
+          { "name": "limit", "in": "query", "required": false, "description": "Records per page.", "schema": { "type": "integer", "minimum": 1, "maximum": 10000, "default": 1000 } },
+          { "name": "cursor", "in": "query", "required": false, "description": "HMAC-signed nextCursor from the previous page's manifest; resumes the hash chain. Altered cursors are refused.", "schema": { "type": "string" } },
+          { "name": "format", "in": "query", "required": false, "description": "json bundle, csv records, or manifest only.", "schema": { "type": "string", "enum": ["json", "csv", "manifest"], "default": "json" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "One signed export page. format=csv returns text/csv records with x-audit-chain-head / x-audit-next-cursor headers; format=manifest returns the manifest alone.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AuditBundle" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "429": { "description": "Per-client export rate limit exceeded; see Retry-After." },
+          "503": { "$ref": "#/components/responses/ServiceUnavailable" }
         }
       }
     },
@@ -1477,6 +1509,88 @@
         "properties": {
           "tenant_id": { "type": "string" },
           "audit": { "type": "array", "items": { "$ref": "#/components/schemas/ApiKeyAuditEntry" } }
+        }
+      },
+      "AuditManifest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Signed manifest of one audit export page (#803). The Ed25519 signature covers the domain-separated hash of every field except signerPublicKey/signature.",
+        "required": ["schema", "exportedAt", "networkPassphrase", "contractIds", "range", "ordering", "counts", "firstSeq", "prevChainHead", "chainHead", "complete", "finalPage", "nextCursor", "coverage", "signerPublicKey", "signature"],
+        "properties": {
+          "schema": { "type": "string", "const": "streampay.audit-export/v1" },
+          "exportedAt": { "type": "string" },
+          "networkPassphrase": { "type": ["string", "null"] },
+          "contractIds": { "type": "array", "items": { "type": "string" } },
+          "range": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["fromLedger", "toLedger"],
+            "properties": {
+              "fromLedger": { "type": "integer" },
+              "toLedger": { "type": "integer" }
+            }
+          },
+          "ordering": { "type": "string" },
+          "counts": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["totalInRange", "returned", "duplicatesDropped", "byCategory", "byName"],
+            "properties": {
+              "totalInRange": { "type": "integer" },
+              "returned": { "type": "integer" },
+              "duplicatesDropped": { "type": "integer", "description": "Duplicate source rows dropped before chaining, cumulative across pages; unique records = totalInRange - duplicatesDropped." },
+              "byCategory": { "type": "object", "additionalProperties": { "type": "integer" } },
+              "byName": { "type": "object", "additionalProperties": { "type": "integer" } }
+            }
+          },
+          "firstSeq": { "type": "integer" },
+          "prevChainHead": { "type": "string" },
+          "chainHead": { "type": "string" },
+          "complete": { "type": "boolean", "description": "True only when this bundle alone is the whole range (starts at seq 0 and reaches the end)." },
+          "finalPage": { "type": "boolean", "description": "True when this page reaches the end of the range." },
+          "nextCursor": { "type": ["string", "null"] },
+          "coverage": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["journalFloorLedger", "completeHistoryStartLedger", "indexedThroughLedger", "governanceIngestionStartLedger", "warnings"],
+            "properties": {
+              "journalFloorLedger": { "type": ["integer", "null"] },
+              "completeHistoryStartLedger": { "type": ["integer", "null"] },
+              "indexedThroughLedger": { "type": ["integer", "null"] },
+              "governanceIngestionStartLedger": { "type": ["integer", "null"], "description": "First ledger from which governance events were journalled; earlier ranges warn governance may be missing." },
+              "warnings": { "type": "array", "items": { "type": "string" } }
+            }
+          },
+          "signerPublicKey": { "type": "string" },
+          "signature": { "type": "string" }
+        }
+      },
+      "AuditRecord": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["seq", "id", "name", "category", "ledger", "ledgerClosedAt", "txHash", "contractId", "streamId", "data", "prevHash", "hash"],
+        "properties": {
+          "seq": { "type": "integer" },
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "category": { "type": "string", "enum": ["governance", "policy", "template", "oracle", "stream", "other"] },
+          "ledger": { "type": "integer" },
+          "ledgerClosedAt": { "type": "string" },
+          "txHash": { "type": ["string", "null"] },
+          "contractId": { "type": ["string", "null"] },
+          "streamId": { "type": ["string", "null"] },
+          "data": { "type": "object" },
+          "prevHash": { "type": "string" },
+          "hash": { "type": "string" }
+        }
+      },
+      "AuditBundle": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["manifest", "records"],
+        "properties": {
+          "manifest": { "$ref": "#/components/schemas/AuditManifest" },
+          "records": { "type": "array", "items": { "$ref": "#/components/schemas/AuditRecord" } }
         }
       }
     }

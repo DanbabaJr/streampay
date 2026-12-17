@@ -46,6 +46,8 @@ so export the variables in the process environment or pass `--env-file`.
 | `OUTBOX_ALARM_MIN_DEPTH` | `1000` | boot | Minimum depth before the divergence alarm can fire. |
 | `CHECKPOINT_SIGNER_SECRET` | unset → `Keypair.random()` | boot | Signs `/streams/:id/proof`. Without it a throwaway key is generated **per process**, so clients cannot pin the key across restarts and `/health` reports a different `checkpointSigner` every boot. Set it for any real deployment. |
 | `NETWORK_PASSPHRASE` | `Networks.TESTNET` | boot | Passphrase used when building the proof checkpoint. Testnet: `Test SDF Network ; September 2015`. Mainnet: `Public Global Stellar Network ; September 2015`. |
+| `AUDIT_SIGNER_SECRET` | unset | boot | Signs audit export manifests (`GET /api/audit/export`, #803). Preferred over the `CHECKPOINT_SIGNER_SECRET` fallback so the audit key rotates independently; with neither set the route answers `503` rather than signing with an ephemeral key. Publish the public key for auditors to pin — see [AUDIT_EXPORT.md](./AUDIT_EXPORT.md). |
+| `AUDIT_EXPORT_RATE_LIMIT_PER_MINUTE` | `30` | boot | Per-client fixed-window budget for `GET /api/audit/export`; excess answers `429` with `Retry-After`. The route has no login of its own (operator network controls, like the other read surfaces), so this bounds export cost per client. |
 
 Validation style matters operationally: `POLL_INTERVAL_MS`, `CONTRACT_ID` and
 `START_LEDGER` are checked with explicit messages; the `OUTBOX_*` integers go

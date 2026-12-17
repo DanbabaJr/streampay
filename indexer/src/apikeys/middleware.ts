@@ -95,6 +95,9 @@ export function requiredScope(method: string, rawPath: string): ApiKeyScope | nu
   if (path === "/streams" || path.startsWith("/streams/")) return "streams:read";
   if (path.startsWith("/address/")) return "streams:read";
   if (path === "/events/stream") return "streams:read";
+  // Signed audit export (#803): operator surface, explicit so it can never
+  // drift into a read scope by accident.
+  if (path === "/api/audit/export") return "operator:admin";
   // Operator surfaces (/metrics, /api/ingest/stats, /api/traces/*,
   // /api/anomaly/*, /api/wasm/*) and anything unrecognised.
   return "operator:admin";
@@ -110,7 +113,7 @@ export function requiredScope(method: string, rawPath: string): ApiKeyScope | nu
  */
 const KNOWN_SEGMENTS: ReadonlySet<string> = new Set([
   "address", "as-of", "streams", "history", "proof", "events", "stream",
-  "api", "ingest", "stats", "keys", "usage", "audit", "rotate", "revoke",
+  "api", "ingest", "stats", "keys", "usage", "audit", "export", "rotate", "revoke",
   "outbox", "consumers", "status", "flush", "intents", "replay", "retract",
   "traces", "correlate", "wasm", "fallbacks", "plugins", "approve",
   "subscriptions", "graphql", "schema", "health", "metrics",
