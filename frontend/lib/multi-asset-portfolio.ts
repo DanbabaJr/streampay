@@ -45,7 +45,7 @@ export interface PortfolioPlan {
   totalsByAsset: Record<string, bigint>; // ready legs only, per asset
   canProceed: boolean;
   onLegFailure: "block-all" | "exclude-failed";
-  duplicateAsset: "reject" | "merge";
+  duplicateAsset: "reject" | "merge" | "allow";
 }
 
 export interface PlanMultiAssetPortfolioInput {
@@ -59,7 +59,7 @@ const fail = (leg: PlannedLeg, code: LegErrorCode, message: string) =>
   leg.errors.push({ code, message });
 const nameOf = (leg: PlannedLeg) => leg.assetCode ?? leg.assetId;
 
-function validateLeg(leg: PlannedLeg, pre: AssetPreflight | undefined): void {
+function validateLeg(leg: PlannedLeg, pre: AssetPreflight | undefined, assetTotal: bigint): void {
   const name = nameOf(leg);
   if (!leg.assetId) fail(leg, "invalid-asset", "Choose an asset for this leg.");
   if (!leg.recipient) fail(leg, "invalid-recipient", `Enter a recipient for the ${name} leg.`);
@@ -85,8 +85,8 @@ function validateLeg(leg: PlannedLeg, pre: AssetPreflight | undefined): void {
     fail(leg, "missing-trustline", `No trustline for ${name}; add one before creating this leg.`);
   if (typeof pre.balance !== "bigint")
     fail(leg, "balance-unknown", `Could not read the ${name} balance; retry preflight.`);
-  else if (pre.balance < leg.deposit)
-    fail(leg, "insufficient-balance", `Insufficient ${name} balance: need ${leg.deposit}, have ${pre.balance} (short ${leg.deposit - pre.balance}) smallest units.`);
+  else if (pre.balance < assetTotal)
+    fail(leg, "insufficient-balance", `Insufficient ${name} balance: need ${assetTotal} across all ${name} legs, have ${pre.balance} (short ${assetTotal - pre.balance}) smallest units.`);
   if (pre.policyOk === false || pre.policyError)
     fail(leg, "policy-rejected", pre.policyError ?? `${name} leg rejected by policy checks.`);
   else if (pre.policyOk !== undefined && pre.policyOk !== true)
@@ -95,8 +95,10 @@ function validateLeg(leg: PlannedLeg, pre: AssetPreflight | undefined): void {
 
 /**
  * Plans a portfolio. Duplicate assets are rejected (every leg sharing the
- * asset is flagged) or merged — merging requires matching recipient,
- * duration and start time, sums deposits, and balance-checks the sum. A
+ * asset is flagged), merged (matching recipient, duration and start time,
+ * deposits summed), or allowed as separate legs (payroll: same asset to
+ * different recipients). Balance is always checked against the summed
+ * deposit per asset, never leg-by-leg. A
  * failing leg blocks everything (`block-all`) or is explicitly excluded
  * (`exclude-failed`). Throws on empty label or no legs.
  */
@@ -120,7 +122,7 @@ export function planMultiAssetPortfolio(input: PlanMultiAssetPortfolioInput): Po
       if (group.length > 1)
         for (const leg of group)
           fail(leg, "duplicate-asset", `${nameOf(leg)} appears ${group.length} times; keep one leg per asset or switch duplicate handling to merge.`);
-  } else {
+  } else if (input.duplicateAsset === "merge") {
     const merged: PlannedLeg[] = [];
     for (const leg of legs) {
       const group = leg.assetId ? byAsset.get(leg.assetId)! : [leg];
@@ -142,8 +144,13 @@ export function planMultiAssetPortfolio(input: PlanMultiAssetPortfolioInput): Po
     legs = merged;
   }
 
+  const assetTotals = new Map<string, bigint>();
+  for (const leg of legs)
+    if (leg.assetId && leg.deposit > 0n)
+      assetTotals.set(leg.assetId, (assetTotals.get(leg.assetId) ?? 0n) + leg.deposit);
   for (const leg of legs) {
-    validateLeg(leg, Object.hasOwn(input.preflight, leg.assetId) ? input.preflight[leg.assetId] : undefined);
+    validateLeg(leg, Object.hasOwn(input.preflight, leg.assetId) ? input.preflight[leg.assetId] : undefined,
+      assetTotals.get(leg.assetId) ?? leg.deposit);
     leg.status = leg.errors.length > 0 ? "failed" : "ready";
   }
   const failed = legs.filter((leg) => leg.status === "failed");

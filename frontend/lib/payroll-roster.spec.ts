@@ -183,12 +183,19 @@ describe("local-only storage, export/delete, filter", () => {
       setItem: (k: string, v: string) => void store.set(k, v),
       removeItem: (k: string) => void store.delete(k),
     };
-    expect(loadRoster(storage)).toEqual([]);
-    saveRoster(storage, roster);
-    expect(store.has(ROSTER_STORAGE_KEY)).toBe(true);
-    expect(loadRoster(storage)).toEqual(roster);
-    deleteRoster(storage);
-    expect(loadRoster(storage)).toEqual([]);
+    const walletA = addr("A"); const walletB = addr("B");
+    expect(loadRoster(storage, walletA)).toEqual([]);
+    saveRoster(storage, roster, walletA);
+    // Scoped per wallet: never the old global key, invisible to others.
+    expect(store.has(ROSTER_STORAGE_KEY)).toBe(false);
+    expect(loadRoster(storage, walletA)).toEqual(roster);
+    expect(loadRoster(storage, walletB)).toEqual([]);
+    expect(loadRoster(storage, null)).toEqual([]);
+    expect(() => saveRoster(storage, roster, null)).toThrow(/per wallet/);
+    deleteRoster(storage, walletB); // cannot delete another wallet's roster
+    expect(loadRoster(storage, walletA)).toEqual(roster);
+    deleteRoster(storage, walletA);
+    expect(loadRoster(storage, walletA)).toEqual([]);
   });
 
   it("filters by query, department and status", () => {

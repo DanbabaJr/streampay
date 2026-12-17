@@ -88,6 +88,19 @@ describe("planMultiAssetPortfolio", () => {
     expect(short.legs[0].errors.map((e) => e.code)).toEqual(["insufficient-balance"]);
   });
 
+  it("allows same asset to different recipients, balance-checking the sum", () => {
+    const dup = [legs[0], { ...legs[0], recipient: OTHER, deposit: 250n }];
+    const okPlan = plan({ legs: dup, duplicateAsset: "allow", preflight: { native: ok(750n) } });
+    expect(okPlan.canProceed).toBe(true);
+    expect(okPlan.executableLegs).toHaveLength(2);
+    expect(okPlan.totalsByAsset).toEqual({ native: 750n });
+    // Balance covers each leg alone (500/250) but not the 750 total.
+    const short = plan({ legs: dup, duplicateAsset: "allow", preflight: { native: ok(600n) } });
+    expect(short.canProceed).toBe(false);
+    expect(short.legs.every((l) =>
+      l.errors.some((e) => e.code === "insufficient-balance"))).toBe(true);
+  });
+
   it("refuses to merge duplicate assets with different recipients", () => {
     const result = plan({ duplicateAsset: "merge", legs: [legs[0], { ...legs[0], recipient: OTHER }] });
     expect(result.canProceed).toBe(false);

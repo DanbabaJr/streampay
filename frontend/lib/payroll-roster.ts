@@ -408,7 +408,18 @@ export function proratedAmount(employee: RosterEmployee, periodStart: string, pe
 
 // --- Local-only storage, export, delete, filter ------------------------------
 
+/** Key prefix; the saved roster is scoped per wallet (see rosterStorageKey). */
 export const ROSTER_STORAGE_KEY = "streampay.payroll-roster.v1"; // local only, never synced
+
+/**
+ * Storage key for one wallet's roster, or null without a wallet. Roster
+ * data (names, payout addresses) must never be shared across wallets on
+ * the same browser, so there is deliberately no global fallback key.
+ */
+export function rosterStorageKey(walletAddress: string | null | undefined): string | null {
+  const wallet = walletAddress?.trim();
+  return wallet ? `${ROSTER_STORAGE_KEY}.${encodeURIComponent(wallet)}` : null;
+}
 export const ROSTER_FORMAT_VERSION = 1;
 
 export interface RosterStorageLike {
@@ -439,18 +450,26 @@ export function deserializeRoster(text: string): RosterEmployee[] {
   return parsed.employees;
 }
 
-export function saveRoster(storage: RosterStorageLike, employees: RosterEmployee[]): void {
-  storage.setItem(ROSTER_STORAGE_KEY, serializeRoster(employees));
+export function saveRoster(storage: RosterStorageLike, employees: RosterEmployee[],
+  walletAddress: string | null | undefined): void {
+  const key = rosterStorageKey(walletAddress);
+  if (!key) throw new Error("Connect a wallet before saving a roster; rosters are stored per wallet.");
+  storage.setItem(key, serializeRoster(employees));
 }
 
-export function loadRoster(storage: RosterStorageLike): RosterEmployee[] {
-  const text = storage.getItem(ROSTER_STORAGE_KEY);
+export function loadRoster(storage: RosterStorageLike,
+  walletAddress: string | null | undefined): RosterEmployee[] {
+  const key = rosterStorageKey(walletAddress);
+  if (!key) return [];
+  const text = storage.getItem(key);
   return text === null ? [] : deserializeRoster(text);
 }
 
-/** Erases the local roster — the only copy, unless the operator exported one. */
-export function deleteRoster(storage: RosterStorageLike): void {
-  storage.removeItem(ROSTER_STORAGE_KEY);
+/** Erases this wallet's local roster — the only copy, unless exported. */
+export function deleteRoster(storage: RosterStorageLike,
+  walletAddress: string | null | undefined): void {
+  const key = rosterStorageKey(walletAddress);
+  if (key) storage.removeItem(key);
 }
 
 export function filterRoster(employees: RosterEmployee[],

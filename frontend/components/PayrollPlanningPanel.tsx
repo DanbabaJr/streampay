@@ -65,9 +65,9 @@ export default function PayrollPlanningPanel({
   const stored: RosterEmployee[] = useMemo(() => {
     try {
       void rosterVersion;
-      return typeof window === "undefined" ? [] : loadRoster(window.localStorage);
+      return typeof window === "undefined" ? [] : loadRoster(window.localStorage, address);
     } catch { return []; }
-  }, [rosterVersion]);
+  }, [rosterVersion, address]);
 
   const preview = useMemo(
     () => (input.trim()
@@ -133,7 +133,7 @@ export default function PayrollPlanningPanel({
     );
     return planMultiAssetPortfolio({
       label: "Roster payroll portfolio", legs, preflight: facts,
-      onLegFailure: "block-all", duplicateAsset: "reject",
+      onLegFailure: "block-all", duplicateAsset: "allow",
     });
   }, [preview, preflight]);
 
@@ -141,18 +141,28 @@ export default function PayrollPlanningPanel({
     if (!address || !preview) return;
     setPreflightBusy(true);
     try {
-      const entries: Array<[string, AssetPreflight]> = [];
+      const byAsset = new Map<string, AssetPreflight>();
       for (const e of preview.diff.added) {
         // assetId must be the token contract (C…) address for real checks;
         // anything else reads back unverified and the leg stays blocked.
+        // Same asset to several recipients: combine fail-closed (any
+        // recipient without a trustline blocks; unknown stays unknown).
         const view = await readAssetPreflightAction(e.assetId, address, e.payoutAddress);
-        entries.push([e.assetId, {
+        const next: AssetPreflight = {
           assetAllowed: view.assetAllowed,
           balance: view.balance === null ? null : BigInt(view.balance),
           trustline: view.trustline,
-        }]);
+        };
+        const prev = byAsset.get(e.assetId);
+        byAsset.set(e.assetId, prev ? {
+          assetAllowed: prev.assetAllowed === false || next.assetAllowed === false ? false
+            : prev.assetAllowed === null || next.assetAllowed === null ? null : true,
+          balance: prev.balance ?? next.balance,
+          trustline: prev.trustline === false || next.trustline === false ? false
+            : prev.trustline === null || next.trustline === null ? null : true,
+        } : next);
       }
-      setPreflight(Object.fromEntries(entries));
+      setPreflight(Object.fromEntries(byAsset));
     } catch {
       setMessage("Preflight read failed; legs stay blocked until checks verify.");
     } finally { setPreflightBusy(false); }
@@ -190,7 +200,8 @@ export default function PayrollPlanningPanel({
 
   function approveDraft() {
     if (!pendingRoster || !draftRun) return;
-    saveRoster(window.localStorage, pendingRoster);
+    if (!address) { setMessage("Connect a wallet before saving the roster; rosters are stored per wallet."); return; }
+    saveRoster(window.localStorage, pendingRoster, address);
     setRosterVersion((v) => v + 1);
     setMessage(`Draft ${draftRun.id} approved; roster saved in this browser. Stream execution is still a separate signing step.`);
     setPendingRoster(null);
@@ -282,7 +293,7 @@ export default function PayrollPlanningPanel({
         </button>
         <button type="button" disabled={stored.length === 0}
           onClick={() => {
-            deleteRoster(window.localStorage);
+            deleteRoster(window.localStorage, address);
             setRosterVersion((v) => v + 1);
             setMessage("Stored roster deleted from this browser.");
           }}>

@@ -25,7 +25,8 @@ labelled user-supplied, not a market price.
   second; the remainder stays with the employer and is reported, so the
   effective per-period total can be previewed before confirmation.
 - Privacy/storage: the roster is local-only (browser storage key
-  `streampay.payroll-roster.v1`), never synced to the indexer, and can be
+  `streampay.payroll-roster.v1.<wallet>`, scoped per connected wallet),
+  never synced to the indexer, and can be
   exported as JSON or deleted from the panel. Address-shape validation is
   not checksum validation; the signing flow remains authoritative.
 
@@ -73,7 +74,8 @@ labelled user-supplied, not a market price.
 `frontend/components/PayrollPlanningPanel.tsx` (home page) wires the four
 modules together: roster CSV import with diff review and draft-run
 confirmation, 90-day forecast with CSV export, portfolio preflight status
-(blocked until real balance/trustline data is supplied by a signing flow),
+(real allowlist/balance/trustline reads via server actions, fail-closed;
+  same asset to different recipients allowed, balance checked on the total),
 and template override diff with locked-field explanations. The panel never
 signs or submits transactions.
 
