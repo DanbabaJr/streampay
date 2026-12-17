@@ -481,6 +481,68 @@ fails closed rather than serving incomplete history; see the
 
 ---
 
+### Scoped API keys (issue #811)
+
+With `INDEXER_API_KEYS_ENABLED=1`, every HTTP route except `GET /health` and
+`GET /graphql/schema` requires a scoped API key, presented as
+`X-Api-Key: spk_<prefix>_<secret>` (or the same value as a bearer token).
+Keys are bound to a tenant, carry scopes, expire optionally, and are stored
+only as SHA-256 digests — the plaintext is shown once, at creation or
+rotation, and can never be recovered. Authentication reads the key row on
+every request (no decision cache), so revocation and expiry apply to the
+very next request.
+
+| Scope | Routes |
+|---|---|
+| `streams:read` | `/streams*`, `/address/*`, `/events/stream`, `POST /graphql` |
+| `analytics:read` | `/api/analytics/*` reads |
+| `analytics:admin` | `POST /api/analytics/rebuild`, `POST /api/analytics/refresh` (mutations; a read key cannot change data) |
+| `webhooks:admin` | `/api/webhooks/*` (tenant comes from the key) |
+| `outbox:replay` | `/api/outbox/*` |
+| `keys:admin` | `/api/keys*` for the key's own tenant |
+| `operator:admin` | `/metrics`, `/api/ingest/stats`, `/api/traces/*`, `/api/anomaly/*`, `/api/wasm/*`, anything unrecognised |
+
+Scopes are independent — holding one never implies another — and path
+matching for the scope check is case-insensitive with trailing slashes
+ignored, exactly like the router, so case variants cannot misroute a
+check. `operator:admin` can only be granted (or rotated) with the admin
+token; a tenant `keys:admin` key attempting either gets
+`403 { code: "scope_not_grantable" }`.
+
+Unknown routes fail closed: no key is `401`, a key without the scope is
+`403 { code: "insufficient_scope", required_scope }`. Each key has a
+per-minute rate limit (default 300, maximum 10,000) and an hourly quota
+(default 10,000, maximum 1,000,000), overridable per key within those
+ceilings; exhaustion is `429` with `Retry-After`,
+`retry_after_seconds`, and `X-RateLimit-*` / `X-Quota-*` budget headers on
+authenticated responses. GraphQL rejections use the GraphQL error envelope
+with the same codes and never return partial data. On `POST /graphql` the
+tenant is bound to the key; a body `tenant` naming someone else is `403`.
+
+Key management (admin token, or a `keys:admin` key for its own tenant —
+another tenant's key ids read as `404`):
+
+- `POST /api/keys` `{ tenant_id, name, scopes, expires_at?, rate_limit_per_minute?, hourly_quota? }` → `201` with the one-time `key`.
+- `GET /api/keys` — metadata only, including `last_used_at` and `status`.
+- `POST /api/keys/:id/rotate` — new one-time secret; the old one dies immediately.
+- `POST /api/keys/:id/revoke` (or `DELETE /api/keys/:id`) — immediate.
+- `GET /api/keys/usage`, `GET /api/keys/:id/usage` — hourly metering buckets
+  by key/route-template/status. Labels never contain addresses or amounts.
+  Metering is buffered in memory and flushed in batches; it never blocks or
+  fails the read path, and buffer drops are counted in `metering.dropped`.
+- `GET /api/keys/audit` — create/rotate/revoke audit log for the tenant.
+
+Migration from bearer tokens: set `INDEXER_API_ADMIN_TOKEN` and
+`INDEXER_API_KEYS_ENABLED=1`, mint keys with the admin token, move clients
+over, then set `INDEXER_API_LEGACY_BEARER=0`. Until then the analytics
+bearer token still opens analytics routes (reads and rebuild/refresh — it
+is the operator's pre-existing credential, not a read key) and webhook
+tenant keys still open webhook routes; neither grants anything else. The
+admin token only manages keys — it has no data-route access. See
+[docs/INDEXER_OPERATIONS.md](../docs/INDEXER_OPERATIONS.md) §1.4.
+
+---
+
 ### Event Shapes Come From the Schema Registry
 
 The names and fields this indexer decodes are not hand-maintained here: they

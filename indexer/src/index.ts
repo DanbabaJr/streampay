@@ -50,6 +50,8 @@ import { loadRotationConfig, rpcAuthHeaders } from "./secrets/config.js";
 import { WebhookKeyRotation } from "./secrets/rotation.js";
 import { registerGraphQLRoutes, type GraphQLHandlerOptions } from "./graphql/index.js";
 import { TimeTravelError, TimeTravelService, type TimeTravelPolicy } from "./history/time-travel.js";
+import { UsageMeter } from "./apikeys/store.js";
+import { apiKeyMiddleware, registerApiKeyRoutes, type ApiKeysApiConfig } from "./apikeys/middleware.js";
 import { WasmPluginHost } from "./wasm/host.js";
 import { PluginDispatcher } from "./wasm/dispatcher.js";
 import type { DecodedEvent, EventValue, Stream } from "./types.js";
@@ -298,7 +300,8 @@ export function createApp(
   historyOptions?: HistoryOptions | FeatureApiConfig,
   webhookApi?: WebhookApiConfig,
   anomalyApi?: AnomalyApiConfig,
-  analyticsApi?: AnalyticsApiConfig
+  analyticsApi?: AnalyticsApiConfig,
+  apiKeysApi?: ApiKeysApiConfig
 ): express.Express {
   // Before the upstream transports were added, slots 8–10 held the webhook,
   // anomaly and analytics configs. Recognise those shapes while retaining the
@@ -315,6 +318,21 @@ export function createApp(
   const app = express();
   app.set("trust proxy", analyticsApi?.trustProxyHops ?? 0);
   app.use(express.json());
+
+  // Scoped API keys (#811): when configured, every non-allow-listed route
+  // requires a key carrying the route's scope, inside its per-key rate
+  // limit and hourly quota. Legacy analytics/webhook credentials keep
+  // working during migration unless `legacyBearer` is turned off.
+  if (apiKeysApi) {
+    const config: ApiKeysApiConfig = {
+      legacyAnalyticsToken: analyticsApi?.apiToken,
+      legacyTenantDirectory: webhookApi?.directory ?? anomalyApi?.directory,
+      ...apiKeysApi,
+    };
+    const meter = new UsageMeter(store.apiKeys, config.meterBufferCapacity, config.meterFlushIntervalMs);
+    app.use(apiKeyMiddleware(store.apiKeys, config, meter));
+    registerApiKeyRoutes(app, store.apiKeys, config, meter);
+  }
 
   // GraphQL read API over the same projections (#576). REST routes below
   // are unchanged; GraphQL is an additional read surface only.
@@ -779,7 +797,14 @@ export function createApp(
     (handler: (principal: Principal, req: express.Request, res: express.Response) => unknown | Promise<unknown>) =>
     async (req: express.Request, res: express.Response): Promise<void> => {
       let principal: Principal = { tenantId: "", keyId: "legacy", authenticated: false };
-      if (webhookApi) {
+      if (req.apiKeyPrincipal && req.apiKeyPrincipal.keyId !== "admin-token") {
+        // API-key caller (#811): the tenant is bound to the key, never the body.
+        principal = {
+          tenantId: req.apiKeyPrincipal.tenantId,
+          keyId: req.apiKeyPrincipal.keyId,
+          authenticated: true,
+        };
+      } else if (webhookApi) {
         try {
           principal = webhookPrincipal(webhookApi, req) ?? principal;
           if (principal.keyId === "legacy") {
@@ -1007,7 +1032,9 @@ export function createApp(
       (handler: (tenantId: string, req: express.Request, res: express.Response) => unknown | Promise<unknown>) =>
       async (req: express.Request, res: express.Response): Promise<void> => {
         let tenantId = api.defaultTenantId ?? "default";
-        if (api.directory.enforcesAuthentication) {
+        if (req.apiKeyPrincipal && req.apiKeyPrincipal.keyId !== "admin-token") {
+          tenantId = req.apiKeyPrincipal.tenantId;
+        } else if (api.directory.enforcesAuthentication) {
           const principal = webhookPrincipal(api, req);
           if (principal === null) {
             res.status(401).json({
@@ -1605,8 +1632,26 @@ export async function run(): Promise<void> {
       apiToken: process.env[ANALYTICS_ENV.apiToken]?.trim() || undefined,
       mutationRateLimitPerSecond: Math.max(1, envInt(ANALYTICS_ENV.mutationRate, 5)),
       trustProxyHops: envNonNegativeInt("TRUST_PROXY_HOPS", 0),
-    }
+    },
+    // Scoped API keys (#811). Enforcement is opt-in so existing deployments
+    // keep their current auth until an operator provisions keys and flips
+    // INDEXER_API_KEYS_ENABLED; the admin token mints the first keys.
+    process.env.INDEXER_API_KEYS_ENABLED === "1"
+      ? {
+          enabled: true,
+          adminToken: process.env.INDEXER_API_ADMIN_TOKEN?.trim() || undefined,
+          legacyBearer: process.env.INDEXER_API_LEGACY_BEARER !== "0",
+          defaultRateLimitPerMinute: envInt("INDEXER_API_DEFAULT_RATE_PER_MINUTE", 300),
+          defaultHourlyQuota: envInt("INDEXER_API_DEFAULT_HOURLY_QUOTA", 10_000),
+        }
+      : undefined
   );
+  if (process.env.INDEXER_API_KEYS_ENABLED === "1" && !process.env.INDEXER_API_ADMIN_TOKEN?.trim()) {
+    console.warn(
+      "[indexer] INDEXER_API_KEYS_ENABLED=1 without INDEXER_API_ADMIN_TOKEN: " +
+        "new keys can only be minted by an existing keys:admin key."
+    );
+  }
 
   async function poll(): Promise<void> {
     lastTick = await pipeline.runTick();

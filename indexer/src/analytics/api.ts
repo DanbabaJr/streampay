@@ -106,6 +106,16 @@ export function registerAnalyticsRoutes(app: express.Express, store: AnalyticsSt
     return true;
   };
   const authorize = (req: express.Request, res: express.Response): boolean => {
+    // An API key carrying an analytics scope (#811) has already been
+    // checked against the route's required scope by the middleware —
+    // analytics:read for reads, analytics:admin for rebuild/refresh; the
+    // bearer token below is the legacy migration path.
+    if (
+      req.apiKeyPrincipal?.scopes.includes("analytics:read") ||
+      req.apiKeyPrincipal?.scopes.includes("analytics:admin")
+    ) {
+      return true;
+    }
     if (!api.apiToken) return true;
     const header = req.headers.authorization;
     const supplied = header?.startsWith("Bearer ") ? header.slice(7) : "";

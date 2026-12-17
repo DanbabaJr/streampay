@@ -96,6 +96,36 @@ DATABASE_PATH=/var/lib/streampay/indexer.sqlite
 network you poll — `RPC_URL` and `CONTRACT_ID` do. A mainnet deployment pointed
 at a testnet RPC will index nothing and report no error.
 
+### 1.4 Scoped API keys (issue #811)
+
+Enforcement is opt-in so an existing deployment keeps its current auth until
+an operator provisions keys. Variables (shipped in `indexer/.env.example`):
+
+| Variable | Default | Behaviour |
+|---|---|---|
+| `INDEXER_API_KEYS_ENABLED` | unset (off) | `1` requires a scoped API key on every route except `GET /health` and `GET /graphql/schema`, and registers the `/api/keys` management API. |
+| `INDEXER_API_ADMIN_TOKEN` | unset | Bootstrap credential for key management only; mints the first `keys:admin` key per tenant. No data-route access. Without it, only an existing `keys:admin` key can mint keys. |
+| `INDEXER_API_LEGACY_BEARER` | enabled | `0` disables the migration paths (analytics bearer token, webhook tenant keys). |
+| `INDEXER_API_DEFAULT_RATE_PER_MINUTE` | `300` | Per-key fixed-window rate limit when the key sets none. Hard ceiling 10,000/minute per key. |
+| `INDEXER_API_DEFAULT_HOURLY_QUOTA` | `10000` | Per-key hourly quota when the key sets none. Seeded from metered usage after a restart. Hard ceiling 1,000,000/hour per key. |
+
+Only the admin token can grant or rotate an `operator:admin` key; a
+tenant `keys:admin` key gets `403 scope_not_grantable`, so a tenant cannot
+promote itself to deployment-wide access. Analytics rebuild/refresh sit
+behind the separate `analytics:admin` scope — `analytics:read` keys
+cannot mutate. Migration order: set the admin token, enable enforcement,
+mint per-tenant keys (`POST /api/keys` with the admin token as bearer),
+move clients to `X-Api-Key`, watch `GET /api/keys/usage`, then set
+`INDEXER_API_LEGACY_BEARER=0`. Keys are stored as SHA-256 digests with a
+public prefix for lookup; plaintext is shown once at creation/rotation.
+Revocation and expiry take effect on the next request (no auth cache).
+Metering is buffered and flushed in batches off the request path; when the
+buffer fills, events drop and the count surfaces as `metering.dropped` in
+usage responses instead of failing reads. Scopes, error shapes and the
+management API are documented in `indexer/README.md` ("Scoped API keys")
+and `indexer/openapi.json` (`ApiKeyAuth` scheme, `x-required-scope` per
+operation).
+
 ---
 
 ## 2. Initial backfill from a chosen ledger
