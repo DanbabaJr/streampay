@@ -1,5 +1,7 @@
 "use server";
 
+import { readApprovedTemplate, readAssetPreflight } from "@/lib/stellar-read";
+
 import {
   fetchStreamIdsPage,
   readAvailable,
@@ -22,6 +24,16 @@ export async function readStreamAction(streamId: string) {
 
 export async function readAvailableAction(streamId: string) {
   return (await readAvailable(streamId)).toString();
+}
+
+/** Fresh approved-template read for submit-time verification (#789); null fails closed. */
+export async function readApprovedTemplateAction(templateId: number, version: number) {
+  return readApprovedTemplate(templateId, version);
+}
+
+/** Real per-asset preflight (allowlist/balance/trustline); nulls fail closed (#796). */
+export async function readAssetPreflightAction(token: string, sender: string, recipient: string) {
+  return readAssetPreflight(token, sender, recipient);
 }
 
 export async function readRefundTargetAction(streamId: string) {

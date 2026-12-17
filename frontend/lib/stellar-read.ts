@@ -1,5 +1,7 @@
 import "server-only";
 
+import { StrKey } from "@stellar/stellar-sdk";
+
 import {
   Account,
   Address,
@@ -124,6 +126,75 @@ export async function readAvailable(streamId: string): Promise<bigint> {
     throw new Error(`Stream #${streamId} not found or RPC unavailable`);
   }
   return BigInt(scValToNative(retval) as bigint);
+}
+
+/** Serializable approved-template view (bigint fields as strings). */
+export interface ApprovedTemplateView {
+  id: number; version: number; token: string; durationSeconds: string;
+  cancelable: boolean; useOracle: boolean; minDeposit: string; maxDeposit: string;
+}
+
+/**
+ * Fresh onchain read of an approved template via `get_template(id, version)`
+ * for submit-time locked-field verification (#789). `null` when the template
+ * does not exist or the read fails — callers must fail closed, never fall
+ * back to a draft's embedded copy. The contract has no deprecated flag:
+ * a missing template is the deprecation/removal signal available onchain.
+ */
+export async function readApprovedTemplate(
+  templateId: number, version: number
+): Promise<ApprovedTemplateView | null> {
+  try {
+    const retval = await simulateReadStrict("get_template", [u32(templateId), u32(version)]);
+    if (!retval) return null;
+    const raw = scValToNative(retval) as Record<string, unknown> | null;
+    if (!raw) return null;
+    return {
+      id: Number(raw.id), version: Number(raw.version), token: String(raw.token),
+      durationSeconds: String(raw.duration), cancelable: Boolean(raw.cancelable),
+      useOracle: Boolean(raw.use_oracle), minDeposit: String(raw.min_deposit),
+      maxDeposit: String(raw.max_deposit),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Serializable per-asset preflight facts; null = unverified, always blocks. */
+export interface AssetPreflightView {
+  assetAllowed: boolean | null;
+  /** Sender balance in smallest units, as a string. */
+  balance: string | null;
+  /** Recipient trustline/authorization on the token contract. */
+  trustline: boolean | null;
+}
+
+/**
+ * Real preflight reads for one portfolio leg (#796): allowlist via
+ * `policy_is_asset_allowed(token)`, sender balance via the token contract's
+ * SEP-41 `balance(sender)`, recipient trustline via `authorized(recipient)`.
+ * Each read fails closed to `null` independently. `token` must be a token
+ * contract (C…) address; anything else is unverified across the board.
+ */
+export async function readAssetPreflight(
+  token: string, sender: string, recipient: string
+): Promise<AssetPreflightView> {
+  const view: AssetPreflightView = { assetAllowed: null, balance: null, trustline: null };
+  if (!StrKey.isValidContract(token.trim())) return view;
+  try {
+    const retval = await simulateReadStrict("policy_is_asset_allowed", [scAddr(token.trim())]);
+    view.assetAllowed = retval ? Boolean(scValToNative(retval)) : null;
+  } catch { /* stays null: unverified blocks */ }
+  const tokenContract = new Contract(token.trim());
+  try {
+    const retval = await simulateReadOn(tokenContract, "balance", [scAddr(sender)]);
+    view.balance = retval ? String(scValToNative(retval)) : null;
+  } catch { /* stays null */ }
+  try {
+    const retval = await simulateReadOn(tokenContract, "authorized", [scAddr(recipient)]);
+    view.trustline = retval ? Boolean(scValToNative(retval)) : null;
+  } catch { /* stays null */ }
+  return view;
 }
 
 /**

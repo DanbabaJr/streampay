@@ -27,3 +27,5 @@ export const readTemplatePolicyAction = fn<typeof actual.readTemplatePolicyActio
 export const readMultisigConfigAction = fn<typeof actual.readMultisigConfigAction>();
 export const readPaymentLinkAction = fn<typeof actual.readPaymentLinkAction>();
 export const createPaymentLinkAction = fn<typeof actual.createPaymentLinkAction>();
+export const readApprovedTemplateAction = fn<typeof actual.readApprovedTemplateAction>();
+export const readAssetPreflightAction = fn<typeof actual.readAssetPreflightAction>();
