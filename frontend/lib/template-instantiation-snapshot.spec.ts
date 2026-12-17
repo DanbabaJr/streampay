@@ -100,7 +100,7 @@ describe("template instantiation argument snapshots", () => {
     const payload = buildInstantiationPayload(cloneTemplate(source, { mode: "clone" }));
     expect(payload.deposit).toBe(large);
     expect(payload.ratePerSecond).toBe(104_249_991_374n);
-    expect(payload.rateRemainder).toBe(57_793n);
+    expect(payload.rateRemainder).toBe(27_393n);
     expect(snapshotPayload(cloneTemplate(source, { mode: "clone" })).deposit)
       .toBe("9007199254740993");
   });
@@ -114,8 +114,8 @@ describe("template instantiation argument snapshots", () => {
       ...template, durationSeconds: 100n, minDeposit: 1n, maxDeposit: 99n,
       defaultDeposit: 1n,
     }, { mode: "clone" });
-    const result = validateDraftForSubmit(zeroRate, { deprecated: false });
-    expect(result.ok).toBe(false);
+    const result = withOverrides(zeroRate, { deposit: 1n });
+    expect(result.valid).toBe(false);
     expect(result.errors).toEqual([expect.objectContaining({
       field: "deposit", code: "RATE_ZERO",
     })]);
